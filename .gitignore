@@ -1,0 +1,20 @@
+# Build intermediates (android_canbox)
+android_canbox/build/gen/
+android_canbox/build/obj/
+android_canbox/build/dex/
+android_canbox/build/apk/
+android_canbox/build/test_obj/
+android_canbox/build/*.zip
+android_canbox/build/*.txt
+android_canbox/build/unsigned.apk
+android_canbox/build/aligned.apk
+android_canbox/build/*.idsig
+
+# IDE / OS / Python
+.idea/
+*.iml
+local.properties
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
