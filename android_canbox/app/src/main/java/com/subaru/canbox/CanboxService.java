@@ -45,14 +45,26 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     public static final String ACTION_SET_ODOMETER = "com.subaru.canbox.SET_ODOMETER";
     public static final String ACTION_SET_TO_WARN = "com.subaru.canbox.SET_TO_WARN";
     public static final String ACTION_CALIBRATE_REVERSE = "com.subaru.canbox.CALIBRATE_REVERSE";
+    public static final String ACTION_DIAG_POLL = "com.subaru.canbox.DIAG_POLL";
+    public static final String ACTION_DIAG_READ_DTCS = "com.subaru.canbox.DIAG_READ_DTCS";
+    public static final String ACTION_DIAG_CLEAR_DTCS = "com.subaru.canbox.DIAG_CLEAR_DTCS";
+    public static final String ACTION_DIAG_FREEZE = "com.subaru.canbox.DIAG_FREEZE";
+    public static final String ACTION_DIAG_LIGHTS = "com.subaru.canbox.DIAG_LIGHTS";
     public static final String EXTRA_TANK_L = "tank_l";
     public static final String EXTRA_VALUE = "value";
     public static final String EXTRA_WHICH = "which";
     public static final String EXTRA_ENABLED = "enabled";
     public static final String EXTRA_TEST = "test";
     public static final CarState STATE = new CarState();
+    public static final DtcDictionary DTC_DICT = new DtcDictionary();
+    private static volatile OpenPortClient activeClient = null;
+    public static final Ssm4Client DIAG = new Ssm4Client((id, data, len) -> {
+        OpenPortClient c = activeClient;
+        if (c != null) c.sendCanFrame(id, data, len);
+    });
 
     public static volatile boolean overlayRequested = false;
+    public static volatile boolean mainTabLights = false;
     public static volatile int maintenanceDueCount = 0;
     public static volatile int toWarnKm = 500;
     public static volatile boolean running = false;
@@ -193,6 +205,12 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
                 checkEngineStop(now);
                 checkMaintenance(now);
             }
+            DIAG.setLightsPolling((mainTabLights || overlayRequested) && !inReverse && !gearR);
+            DIAG.tick(now, running && canFresh && !inReverse && !gearR);
+            STATE.turnLeft = DIAG.biuLights[0];
+            STATE.turnRight = DIAG.biuLights[1];
+            STATE.hazard = DIAG.biuLights[2];
+            STATE.brakeSwitch = DIAG.biuLights[3];
             ui.postDelayed(this, 120);
         }
     };
@@ -251,6 +269,9 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         STATE.tpms.enabled = tpmsPopupEnabled;
         reverseGeom.copyFrom(ReverseGeometry.decode(prefs.getString("reverse_geom_v1", null)));
         logPath = new File(getExternalFilesDir(null), "can_drive_log.csv").getAbsolutePath();
+        try {
+            DTC_DICT.load(getAssets().open("dtc_ru.csv"));
+        } catch (Exception ignored) {}
 
         tw.start();
         STATE.logEvent("Сервис запущен");
@@ -399,6 +420,36 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         }
         if (ACTION_CALIBRATE_REVERSE.equals(act)) {
             ui.post(this::startReverseCalibration);
+            return START_STICKY;
+        }
+        if (ACTION_DIAG_POLL.equals(act)) {
+            DIAG.setPolling(intent.getBooleanExtra(EXTRA_ENABLED, false));
+            return START_STICKY;
+        }
+        if (ACTION_DIAG_LIGHTS.equals(act)) {
+            mainTabLights = intent.getBooleanExtra(EXTRA_ENABLED, false);
+            return START_STICKY;
+        }
+        if (ACTION_DIAG_READ_DTCS.equals(act)) {
+            DIAG.requestReadDtcs();
+            STATE.logEvent("Диагностика: запрошено чтение ошибок ЭБУ и CVT");
+            return START_STICKY;
+        }
+        if (ACTION_DIAG_CLEAR_DTCS.equals(act)) {
+            if (STATE.speedKmh < 1.0f) {
+                DIAG.requestClearDtcs();
+                STATE.logEvent("Диагностика: запрошен сброс ошибок ЭБУ и CVT");
+            } else {
+                STATE.status = "Сброс ошибок доступен только на месте";
+            }
+            return START_STICKY;
+        }
+        if (ACTION_DIAG_FREEZE.equals(act)) {
+            int idx = intent.getIntExtra(EXTRA_VALUE, -1);
+            java.util.List<Ssm4Client.DtcEntry> list = DIAG.getDtcs();
+            if (idx >= 0 && idx < list.size()) {
+                DIAG.requestFreezeFrame(list.get(idx));
+            }
             return START_STICKY;
         }
         ensureWorkersStarted();
@@ -743,6 +794,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
             }
             OpenPortClient c = new OpenPortClient(usbManager, this);
             synchronized (this) { client = c; }
+            activeClient = c;
             try {
                 STATE.status = "Подключение к OpenPort...";
                 c.open(dev);
@@ -755,6 +807,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
             } finally {
                 c.close();
                 synchronized (this) { if (client == c) client = null; }
+                if (activeClient == c) activeClient = null;
             }
             if (running) sleep(1500);
         }
@@ -1065,6 +1118,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         long now = System.currentTimeMillis();
         lastCanFrameAt = now;
         STATE.onFrame(id, data, len);
+        DIAG.onCanFrame(id, data, len, now);
         if (id == 0x281 && climatePopupEnabled) {
             ui.post(() -> maybeShowClimatePopup(false));
         }

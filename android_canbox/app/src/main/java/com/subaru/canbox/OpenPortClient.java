@@ -9,6 +9,7 @@ import android.hardware.usb.UsbManager;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 public final class OpenPortClient {
     public static final int VID = 0x0403;
@@ -32,6 +33,24 @@ public final class OpenPortClient {
     private volatile boolean running = false;
     private int seq = 0;
     private final byte[] usbChunk = new byte[4096];
+    private final ConcurrentLinkedQueue<TxFrame> txQueue = new ConcurrentLinkedQueue<>();
+
+    private static final class TxFrame {
+        final int id;
+        final byte[] data;
+        final int len;
+
+        TxFrame(int id, byte[] data, int len) {
+            this.id = id;
+            this.data = data;
+            this.len = Math.min(len, 8);
+        }
+    }
+
+    public void sendCanFrame(int id, byte[] data, int len) {
+        if (!running || data == null || len <= 0) return;
+        txQueue.offer(new TxFrame(id, data.clone(), len));
+    }
 
     public OpenPortClient(UsbManager usbManager, Listener listener) {
         this.usbManager = usbManager;
@@ -97,7 +116,8 @@ public final class OpenPortClient {
         long lastVbatt = System.currentTimeMillis();
         while (running) {
             try {
-                Op2StreamParser.Token t = nextToken(250);
+                flushTxQueue();
+                Op2StreamParser.Token t = nextToken(120);
                 if (System.currentTimeMillis() - lastVbatt > 2000) {
                     lastVbatt = System.currentTimeMillis();
                     pollVbatt();
@@ -143,7 +163,55 @@ public final class OpenPortClient {
     }
 
     private void dispatchFrame(Op2StreamParser.Token t) {
+        if ((t.rxStatus & 0x30) != 0) return;
         listener.onCanFrame(t.id, t.data, t.len);
+    }
+
+    private void flushTxQueue() throws Exception {
+        TxFrame f;
+        int budget = 2;
+        while (running && budget-- > 0 && (f = txQueue.poll()) != null) {
+            transmitFrame(f);
+        }
+    }
+
+    private void transmitFrame(TxFrame f) throws Exception {
+        int s = ++seq;
+        if (s <= 0 || s > 0xFFFF) {
+            seq = 1;
+            s = 1;
+        }
+        String hdr = String.format(Locale.US, "att5 %d 0 100000 %d\r\n", 4 + f.len, s);
+        writeRaw(hdr.getBytes(StandardCharsets.US_ASCII));
+        byte[] pkt = new byte[4 + f.len];
+        pkt[0] = (byte) ((f.id >> 24) & 0xFF);
+        pkt[1] = (byte) ((f.id >> 16) & 0xFF);
+        pkt[2] = (byte) ((f.id >> 8) & 0xFF);
+        pkt[3] = (byte) (f.id & 0xFF);
+        System.arraycopy(f.data, 0, pkt, 4, f.len);
+        writeRaw(pkt);
+
+        long deadline = System.currentTimeMillis() + 300;
+        while (System.currentTimeMillis() < deadline && running) {
+            Op2StreamParser.Token t = nextToken((int) Math.max(1, deadline - System.currentTimeMillis()));
+            if (t == null) break;
+            if (t.type == Op2StreamParser.FRAME) {
+                dispatchFrame(t);
+                continue;
+            }
+            String line = t.line;
+            String[] p = line.split("\\s+");
+            if (p.length >= 2) {
+                try {
+                    int rseq = Integer.parseInt(p[p.length - 1]);
+                    if (rseq != s) continue;
+                } catch (NumberFormatException ignored) {}
+            }
+            if (line.startsWith("are")) {
+                throw new Exception("OpenPort TX error: " + line);
+            }
+            if (line.startsWith("aro")) return;
+        }
     }
 
     private String command(String cmd, byte[] payload, int timeoutMs) throws Exception {

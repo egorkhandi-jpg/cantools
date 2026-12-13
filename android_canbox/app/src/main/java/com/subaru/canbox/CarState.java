@@ -58,6 +58,14 @@ public final class CarState {
     public volatile int cruiseActive = -1;
     public volatile int doorsMask = 0;
     public volatile int illumPct = 0;
+    public volatile int gasPedalPct = -1;
+    public volatile int brakePedalPct = -1;
+    public volatile float[] wheelSpeedKmh = new float[4];
+    public volatile boolean wheelSpeedValid = false;
+    public volatile int turnLeft = -1;
+    public volatile int turnRight = -1;
+    public volatile int hazard = -1;
+    public volatile int brakeSwitch = -1;
     public volatile long odometerKm = 0;
     public volatile int wheelRaw = 0;
     public volatile float wheelDeg = 0;
@@ -167,6 +175,7 @@ public final class CarState {
             }
             case 0x0D1: {
                 if (len >= 2) {
+                    if (len >= 3) brakePedalPct = Math.round((d[2] & 0xFF) * 100.0f / 255.0f);
                     int raw = (((d[1] & 0x0F) << 8) | (d[0] & 0xFF));
                     speedKmh = raw * 0.05625f;
                     if (lastSpeedNanos > 0) {
@@ -178,6 +187,24 @@ public final class CarState {
                         }
                     }
                     lastSpeedNanos = nanos;
+                }
+                break;
+            }
+            case 0x0D4: {
+                if (len >= 8) {
+                    for (int i = 0; i < 4; i++) {
+                        int raw = ((d[i * 2 + 1] & 0x0F) << 8) | (d[i * 2] & 0xFF);
+                        wheelSpeedKmh[i] = raw * 0.05625f;
+                    }
+                    wheelSpeedValid = true;
+                    rawFrames.put(id, hex(d, len));
+                }
+                break;
+            }
+            case 0x140: {
+                if (len >= 1) {
+                    gasPedalPct = Math.round((d[0] & 0xFF) * 100.0f / 255.0f);
+                    rawFrames.put(id, hex(d, len));
                 }
                 break;
             }
@@ -406,6 +433,9 @@ public final class CarState {
                         "Топливо: %.0f%% (сырое %.0f%%, бак %.0f л)   Запас хода: %s\n" +
                         "Поездка: %s\n" +
                         "%s\n" +
+                        "Газ: %s | Тормоз: %s\n" +
+                        "Колёса [ПЛ ПР ЗЛ ЗП]: %.1f / %.1f / %.1f / %.1f км/ч\n" +
+                        "Поворотники [Л П]: %d %d | Аварийка: %d | Стоп: %d (BIU)\n" +
                         "Руль: %+.1f° | Подсветка: %d%%\n" +
                         "Пробег всего: %.1f км | Моточасы: %.1f ч | Поездка: %.0f с\n" +
                         "TW-шина: %s | MCU: %s\n" +
@@ -427,7 +457,12 @@ public final class CarState {
                 tempL, tempR, fanSpeed, yn(autoMode), yn(acOn), yn(recirc),
                 climateMode, rawFrames.containsKey(0x281) ? rawFrames.get(0x281) : "—",
                 fuelText(), fuelPct, rawFuelPct, tankLiters, rangeText(),
-                tripText(), tpms.detailText(), wheelDeg, illumPct,
+                tripText(), tpms.detailText(),
+                gasPedalPct >= 0 ? gasPedalPct + "%" : "?",
+                brakePedalPct >= 0 ? brakePedalPct + "%" : "?",
+                wheelSpeedKmh[0], wheelSpeedKmh[1], wheelSpeedKmh[2], wheelSpeedKmh[3],
+                turnLeft, turnRight, hazard, brakeSwitch,
+                wheelDeg, illumPct,
                 totalOdometerKm, totalMotohours, driveTimeSec,
                 twStatus, twMcu, twDiag,
                 framesPerSec, framesTotal, status);

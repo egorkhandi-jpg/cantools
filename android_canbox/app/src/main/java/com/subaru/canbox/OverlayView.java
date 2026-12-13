@@ -33,6 +33,9 @@ public final class OverlayView extends View {
     private boolean oilValid = false;
     private int cvtTempC = 0;
     private boolean cvtValid = false;
+    private int turnLeft = -1;
+    private int turnRight = -1;
+    private int hazard = -1;
 
     private float downX, downY;
     private int startX, startY;
@@ -98,6 +101,9 @@ public final class OverlayView extends View {
         oilValid = s.oilTempValid;
         cvtTempC = s.cvtTempC;
         cvtValid = s.cvtTempValid;
+        turnLeft = s.turnLeft;
+        turnRight = s.turnRight;
+        hazard = s.hazard;
         invalidate();
     }
 
@@ -159,6 +165,20 @@ public final class OverlayView extends View {
         drawMiniLamp(canvas, lx, 17 * d, "parking_brake_parts", parkBrake == 1 ? (t.light ? 0xFFD81B3C : 0xFFFF1744) : t.lampOffTxt, parkBrake == 1, d, 0.755f);
         lx -= 30 * d;
         drawMiniLamp(canvas, lx, 17 * d, "seatbelt_parts", beltDriver == 0 ? (t.light ? 0xFFD81B3C : 0xFFFF1744) : t.lampOffTxt, beltDriver == 0, d, 0.95f);
+
+        if (turnLeft == 1 || turnRight == 1 || hazard == 1) {
+            boolean blinkOn = (System.currentTimeMillis() % 900L) < 480L;
+            int gCol = t.light ? 0xFF1B8A4A : 0xFF69F0AE;
+            p.setFakeBoldText(true);
+            p.setTextSize(17 * d);
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setColor((turnLeft == 1 || hazard == 1) && blinkOn ? gCol : t.lampOffTxt);
+            canvas.drawText("◀", lx - 28 * d, 22 * d, p);
+            p.setColor((turnRight == 1 || hazard == 1) && blinkOn ? gCol : t.lampOffTxt);
+            canvas.drawText("▶", lx - 48 * d, 22 * d, p);
+            p.setTextAlign(Paint.Align.LEFT);
+            p.setFakeBoldText(false);
+        }
 
         float divY = 41 * d;
         p.setColor(t.divider);
