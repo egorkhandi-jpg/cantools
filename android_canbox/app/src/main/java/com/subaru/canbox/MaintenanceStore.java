@@ -11,8 +11,23 @@ import java.util.List;
 
 public final class MaintenanceStore {
     private static final String KEY = "maintenance_items_v1";
+    private static volatile List<MaintenanceItem> cache;
+    private static volatile long cacheAtMs;
 
     private MaintenanceStore() {}
+
+    public static List<MaintenanceItem> loadCached(Context ctx, long ttlMs) {
+        List<MaintenanceItem> c = cache;
+        if (c != null && System.currentTimeMillis() - cacheAtMs < ttlMs) return c;
+        c = load(ctx);
+        cache = c;
+        cacheAtMs = System.currentTimeMillis();
+        return c;
+    }
+
+    private static void invalidate() {
+        cache = null;
+    }
 
     public static synchronized List<MaintenanceItem> load(Context ctx) {
         List<MaintenanceItem> list = new ArrayList<>();
@@ -51,6 +66,7 @@ public final class MaintenanceStore {
             } catch (Exception ignored) {}
         }
         prefs(ctx).edit().putString(KEY, arr.toString()).apply();
+        invalidate();
     }
 
     public static synchronized MaintenanceItem add(Context ctx, String title, int intervalKm, double odoKm, double mh) {

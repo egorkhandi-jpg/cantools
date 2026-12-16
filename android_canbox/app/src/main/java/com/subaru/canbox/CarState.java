@@ -225,11 +225,16 @@ public final class CarState {
             case 0x148: {
                 if (len >= 7) {
                     int g = d[6] & 0xFF;
-                    if (g == 0xFF) gear = "P";
-                    else if (g == 0xEE) gear = "R";
-                    else if (g == 0x00) gear = "N";
-                    else if (g == 0x11) gear = (len >= 8 && (d[7] & 0xFF) == 0x01) ? "D" : "M";
-                    else gear = String.format(Locale.US, "?(%02X)", g);
+                    String newGear;
+                    if (g == 0xFF) newGear = "P";
+                    else if (g == 0xEE) newGear = "R";
+                    else if (g == 0x00) newGear = "N";
+                    else if (g == 0x11) newGear = (len >= 8 && (d[7] & 0x0F) == 0x01) ? "D" : "M";
+                    else newGear = String.format(Locale.US, "?(%02X)", g);
+                    if (!newGear.equals(gear) && newGear.startsWith("?")) {
+                        logEvent("0x148 неизвестный код селектора: " + hex(d, len));
+                    }
+                    gear = newGear;
                     rawFrames.put(id, hex(d, len));
                 }
                 break;

@@ -47,7 +47,9 @@ public final class MainActivity extends Activity {
     private boolean toFormVisible = false;
     private String lastMaintSig = "";
     private String lastTripsSig = "";
+    private String lastLogText = "";
     private int refreshTick = 0;
+    private int logTick = 0;
 
     private LinearLayout headerLeft;
     private LinearLayout headerRight;
@@ -95,7 +97,11 @@ public final class MainActivity extends Activity {
     private final Runnable refresher = new Runnable() {
         @Override
         public void run() {
-            refreshUi();
+            try {
+                refreshUi();
+            } catch (Throwable t) {
+                CanboxService.STATE.logEvent("Ошибка обновления UI: " + t);
+            }
             ui.postDelayed(this, 250);
         }
     };
@@ -600,7 +606,7 @@ public final class MainActivity extends Activity {
     private void rebuildMaintenanceList(boolean force) {
         if (maintList == null) return;
         CarState s = CanboxService.STATE;
-        List<MaintenanceItem> items = MaintenanceStore.load(this);
+        List<MaintenanceItem> items = MaintenanceStore.loadCached(this, 1500);
         StringBuilder sig = new StringBuilder();
         sig.append(items.size()).append('|').append(CanboxService.toWarnKm);
         for (MaintenanceItem it : items) {
@@ -1206,7 +1212,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout about = compactBox();
         about.setOrientation(LinearLayout.VERTICAL);
-        about.addView(txt("SUBARU CANTOOL v2.0", 13, th.txt, true));
+        about.addView(txt("SUBARU CANTOOL v2.3", 13, th.txt, true));
         about.addView(txt("Forester SJ 2014 (дорестайл, FB20 + TR580) • OpenPort 2.0 + USB TPMS", 11.5f, th.muted, false), marginTop(u(2)));
         right.addView(about);
 
@@ -1328,7 +1334,7 @@ public final class MainActivity extends Activity {
             mainLogBtn.setText(CanboxService.logging ? "■ Стоп (" + CanboxService.loggedFrames + ")" : "● Запись CAN-лога");
 
             if (++refreshTick % 4 == 0) {
-                List<TripHistory.Entry> hist = TripHistory.load(this);
+                List<TripHistory.Entry> hist = TripHistory.loadCached(this, 1500);
                 StringBuilder sb = new StringBuilder();
                 for (TripHistory.Entry e : hist) {
                     if (sb.length() > 0) sb.append('\n');
@@ -1346,10 +1352,14 @@ public final class MainActivity extends Activity {
         } else if (tab == TAB_DIAG) {
             updateDiagUi();
         } else if (tab == TAB_LOG) {
-            if (logConsole != null) {
+            if (logConsole != null && ++logTick % 4 == 0) {
                 String ev = s.getEventLog();
-                logConsole.setText(ev + (ev.isEmpty() ? "" : "\n\n") + "--- ТЕКУЩИЙ СРЕЗ СОСТОЯНИЯ ---\n" + s.snapshot());
-                if (autoScroll) logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+                String text = ev + (ev.isEmpty() ? "" : "\n\n") + "--- ТЕКУЩИЙ СРЕЗ СОСТОЯНИЯ ---\n" + s.snapshot();
+                if (!text.equals(lastLogText)) {
+                    lastLogText = text;
+                    logConsole.setText(text);
+                    if (autoScroll) logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+                }
             }
         } else if (tab == TAB_SET) {
             setToggle(0, CanboxService.reverseLinesEnabled);
@@ -1691,11 +1701,10 @@ public final class MainActivity extends Activity {
 
     private void updatePedalBar(View fill, int pct) {
         if (fill == null || !(fill.getParent() instanceof View)) return;
-        int w = ((View) fill.getParent()).getWidth();
-        if (w <= 0) {
-            fill.post(() -> updatePedalBar(fill, pct));
-            return;
-        }
+        View parent = (View) fill.getParent();
+        if (!parent.isAttachedToWindow()) return;
+        int w = parent.getWidth();
+        if (w <= 0) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) fill.getLayoutParams();
         lp.width = Math.round(w * Math.max(0, Math.min(100, pct)) / 100.0f);
         fill.setLayoutParams(lp);

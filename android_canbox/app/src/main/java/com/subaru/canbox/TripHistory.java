@@ -15,6 +15,21 @@ import java.util.Locale;
 public final class TripHistory {
     private static final String KEY = "trip_history_v1";
     private static final int MAX_TRIPS = 20;
+    private static volatile List<Entry> cache;
+    private static volatile long cacheAtMs;
+
+    public static List<Entry> loadCached(Context ctx, long ttlMs) {
+        List<Entry> c = cache;
+        if (c != null && System.currentTimeMillis() - cacheAtMs < ttlMs) return c;
+        c = load(ctx);
+        cache = c;
+        cacheAtMs = System.currentTimeMillis();
+        return c;
+    }
+
+    private static void invalidate() {
+        cache = null;
+    }
 
     public static final class Entry {
         public long endAtMs;
@@ -68,6 +83,7 @@ public final class TripHistory {
             } catch (Exception ignored) {}
         }
         prefs(ctx).edit().putString(KEY, arr.toString()).apply();
+        invalidate();
     }
 
     public static String formatDate(long ms) {

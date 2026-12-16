@@ -8,7 +8,10 @@ import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 public final class OpenPortClient {
@@ -20,12 +23,14 @@ public final class OpenPortClient {
         void onFirmware(String fw);
         void onVbatt(int mv);
         void onCanFrame(int id, byte[] data, int len);
+        default void onTxIdle() {}
+        default void onTxError(String error) {}
     }
 
     private final UsbManager usbManager;
     private final Listener listener;
     private final Op2StreamParser parser = new Op2StreamParser();
-    private UsbDeviceConnection conn;
+    private volatile UsbDeviceConnection conn;
     private UsbInterface dataIntf;
     private UsbInterface ctrlIntf;
     private UsbEndpoint epIn;
@@ -34,6 +39,9 @@ public final class OpenPortClient {
     private int seq = 0;
     private final byte[] usbChunk = new byte[4096];
     private final ConcurrentLinkedQueue<TxFrame> txQueue = new ConcurrentLinkedQueue<>();
+    private final Map<Integer, Long> pendingTx = new HashMap<>();
+    private long lastTxWriteAt = 0;
+    private long lastVbattReqAt = 0;
 
     private static final class TxFrame {
         final int id;
@@ -65,8 +73,9 @@ public final class OpenPortClient {
 
     public boolean open(UsbDevice dev) throws Exception {
         close();
-        conn = usbManager.openDevice(dev);
-        if (conn == null) throw new Exception("Не удалось открыть USB-устройство");
+        UsbDeviceConnection c = usbManager.openDevice(dev);
+        if (c == null) throw new Exception("Не удалось открыть USB-устройство");
+        conn = c;
 
         for (int i = 0; i < dev.getInterfaceCount(); i++) {
             UsbInterface inf = dev.getInterface(i);
@@ -85,52 +94,67 @@ public final class OpenPortClient {
                 if (inf.getInterfaceClass() == UsbConstants.USB_CLASS_CDC_DATA) break;
             }
         }
-        if (dataIntf == null) throw new Exception("Bulk-интерфейс OpenPort не найден");
+        if (dataIntf == null) {
+            close();
+            throw new Exception("Bulk-интерфейс OpenPort не найден");
+        }
 
-        if (ctrlIntf != null) conn.claimInterface(ctrlIntf, true);
-        if (!conn.claimInterface(dataIntf, true)) throw new Exception("claimInterface failed");
+        if (ctrlIntf != null) c.claimInterface(ctrlIntf, true);
+        if (!c.claimInterface(dataIntf, true)) {
+            close();
+            throw new Exception("claimInterface failed");
+        }
 
         if (ctrlIntf != null) {
             byte[] lineCoding = {0x00, (byte) 0xC2, 0x01, 0x00, 0x00, 0x00, 0x08};
-            conn.controlTransfer(0x21, 0x20, 0, ctrlIntf.getId(), lineCoding, 7, 500);
-            conn.controlTransfer(0x21, 0x22, 0x0003, ctrlIntf.getId(), null, 0, 500);
+            c.controlTransfer(0x21, 0x20, 0, ctrlIntf.getId(), lineCoding, 7, 500);
+            c.controlTransfer(0x21, 0x22, 0x0003, ctrlIntf.getId(), null, 0, 500);
         }
 
         running = true;
         parser.reset();
+        txQueue.clear();
+        pendingTx.clear();
         writeRaw(new byte[]{'\r', '\n'});
-        sleep(80);
+        sleep(60);
         drainInput(100);
 
         String fw = command("ati", null, 1500);
-        if (!fw.startsWith("ari")) throw new Exception("OpenPort не ответил на ati: " + fw);
+        if (!fw.startsWith("ari")) {
+            close();
+            throw new Exception("OpenPort не ответил на ati: " + fw);
+        }
         listener.onFirmware(fw);
         command("ata", null, 1500);
         command("ato5 0 500000 0", null, 3000);
         command("atf5 1 4 4", new byte[8], 2000);
-        pollVbatt();
         return true;
     }
 
     public void startReadLoop() {
-        long lastVbatt = System.currentTimeMillis();
-        while (running) {
+        final UsbDeviceConnection c = conn;
+        if (c == null) return;
+        lastVbattReqAt = 0;
+        while (running && conn == c) {
             try {
                 flushTxQueue();
-                Op2StreamParser.Token t = nextToken(120);
-                if (System.currentTimeMillis() - lastVbatt > 2000) {
-                    lastVbatt = System.currentTimeMillis();
-                    pollVbatt();
-                    continue;
+                Op2StreamParser.Token t = nextToken(80);
+                long now = System.currentTimeMillis();
+                if (t != null) {
+                    if (t.type == Op2StreamParser.FRAME) {
+                        dispatchFrame(t);
+                    } else if (t.type == Op2StreamParser.LINE) {
+                        handleAsyncLine(t.line);
+                    }
                 }
-                if (t == null) continue;
-                if (t.type == Op2StreamParser.FRAME) {
-                    dispatchFrame(t);
-                } else if (t.type == Op2StreamParser.LINE && t.line.startsWith("are")) {
-                    listener.onStatus("Ошибка адаптера: " + t.line);
+                checkTxTimeouts(now);
+                if (now - lastVbattReqAt >= 3000 && pendingTx.size() < 4) {
+                    lastVbattReqAt = now;
+                    int s = nextSeq();
+                    writeRaw(String.format(Locale.US, "atr 16 %d\r\n", s).getBytes(StandardCharsets.US_ASCII));
                 }
             } catch (Exception e) {
-                if (running) listener.onStatus("USB ошибка: " + e.getMessage());
+                if (running && conn == c) listener.onStatus("USB ошибка: " + e.getMessage());
                 break;
             }
         }
@@ -138,28 +162,21 @@ public final class OpenPortClient {
 
     public void close() {
         running = false;
-        if (conn != null) {
+        UsbDeviceConnection c = conn;
+        conn = null;
+        if (c != null) {
             try {
-                if (dataIntf != null) conn.releaseInterface(dataIntf);
-                if (ctrlIntf != null) conn.releaseInterface(ctrlIntf);
+                if (dataIntf != null) c.releaseInterface(dataIntf);
+                if (ctrlIntf != null) c.releaseInterface(ctrlIntf);
             } catch (Exception ignored) {}
-            try { conn.close(); } catch (Exception ignored) {}
-            conn = null;
+            try { c.close(); } catch (Exception ignored) {}
         }
         dataIntf = null;
         ctrlIntf = null;
         epIn = null;
         epOut = null;
-    }
-
-    private void pollVbatt() {
-        try {
-            String vb = command("atr 16", null, 400);
-            String[] parts = vb.split("\\s+");
-            if (parts.length >= 3 && parts[0].equals("arr")) {
-                listener.onVbatt(Integer.parseInt(parts[2]));
-            }
-        } catch (Exception ignored) {}
+        txQueue.clear();
+        pendingTx.clear();
     }
 
     private void dispatchFrame(Op2StreamParser.Token t) {
@@ -167,20 +184,89 @@ public final class OpenPortClient {
         listener.onCanFrame(t.id, t.data, t.len);
     }
 
-    private void flushTxQueue() throws Exception {
-        TxFrame f;
-        int budget = 2;
-        while (running && budget-- > 0 && (f = txQueue.poll()) != null) {
-            transmitFrame(f);
+    private void handleAsyncLine(String line) {
+        String[] p = line.split("\\s+");
+        int rseq = -1;
+        if (p.length >= 2) {
+            try {
+                rseq = Integer.parseInt(p[p.length - 1]);
+            } catch (NumberFormatException ignored) {}
+        }
+        if (line.startsWith("arr")) {
+            if (p.length >= 3) {
+                try {
+                    listener.onVbatt(Integer.parseInt(p[2]));
+                } catch (NumberFormatException ignored) {}
+            }
+            return;
+        }
+        if (line.startsWith("are")) {
+            boolean wasTx = rseq >= 0 && pendingTx.remove(rseq) != null;
+            if (!wasTx && p.length == 2 && !pendingTx.isEmpty()) {
+                Iterator<Integer> it = pendingTx.keySet().iterator();
+                if (it.hasNext()) {
+                    it.next();
+                    it.remove();
+                    wasTx = true;
+                }
+            }
+            if (wasTx) {
+                listener.onTxError("OpenPort TX: " + line);
+                notifyTxIdleIfDrained();
+            } else {
+                listener.onStatus("Ошибка адаптера: " + line);
+            }
+            return;
+        }
+        if (line.startsWith("aro") && rseq >= 0) {
+            if (pendingTx.remove(rseq) != null) {
+                notifyTxIdleIfDrained();
+            }
         }
     }
 
-    private void transmitFrame(TxFrame f) throws Exception {
-        int s = ++seq;
-        if (s <= 0 || s > 0xFFFF) {
-            seq = 1;
-            s = 1;
+    private void notifyTxIdleIfDrained() {
+        if (txQueue.isEmpty() && pendingTx.isEmpty()) {
+            listener.onTxIdle();
         }
+    }
+
+    private void checkTxTimeouts(long now) {
+        Iterator<Map.Entry<Integer, Long>> it = pendingTx.entrySet().iterator();
+        boolean failed = false;
+        while (it.hasNext()) {
+            Map.Entry<Integer, Long> e = it.next();
+            if (now - e.getValue() > 900) {
+                it.remove();
+                failed = true;
+            }
+        }
+        if (failed) {
+            listener.onTxError("Таймаут подтверждения OpenPort TX");
+            notifyTxIdleIfDrained();
+        }
+    }
+
+    private void flushTxQueue() throws Exception {
+        if (txQueue.isEmpty()) return;
+        if (pendingTx.size() >= 4) return;
+        TxFrame f;
+        int budget = 2;
+        long now = System.currentTimeMillis();
+        while (running && budget-- > 0 && pendingTx.size() < 4 && (f = txQueue.poll()) != null) {
+            long gap = now - lastTxWriteAt;
+            if (lastTxWriteAt > 0 && gap < 4) {
+                sleep(4 - gap);
+            }
+            transmitFrame(f);
+            now = System.currentTimeMillis();
+            lastTxWriteAt = now;
+        }
+        notifyTxIdleIfDrained();
+    }
+
+    private void transmitFrame(TxFrame f) throws Exception {
+        int s = nextSeq();
         String hdr = String.format(Locale.US, "att5 %d 0 100000 %d\r\n", 4 + f.len, s);
         writeRaw(hdr.getBytes(StandardCharsets.US_ASCII));
         byte[] pkt = new byte[4 + f.len];
@@ -190,40 +276,27 @@ public final class OpenPortClient {
         pkt[3] = (byte) (f.id & 0xFF);
         System.arraycopy(f.data, 0, pkt, 4, f.len);
         writeRaw(pkt);
+        pendingTx.put(s, System.currentTimeMillis());
+    }
 
-        long deadline = System.currentTimeMillis() + 300;
-        while (System.currentTimeMillis() < deadline && running) {
-            Op2StreamParser.Token t = nextToken((int) Math.max(1, deadline - System.currentTimeMillis()));
-            if (t == null) break;
-            if (t.type == Op2StreamParser.FRAME) {
-                dispatchFrame(t);
-                continue;
-            }
-            String line = t.line;
-            String[] p = line.split("\\s+");
-            if (p.length >= 2) {
-                try {
-                    int rseq = Integer.parseInt(p[p.length - 1]);
-                    if (rseq != s) continue;
-                } catch (NumberFormatException ignored) {}
-            }
-            if (line.startsWith("are")) {
-                throw new Exception("OpenPort TX error: " + line);
-            }
-            if (line.startsWith("aro")) return;
+    private int nextSeq() {
+        int s = ++seq;
+        if (s <= 0 || s > 0xFFFF) {
+            seq = 1;
+            s = 1;
         }
+        return s;
     }
 
     private String command(String cmd, byte[] payload, int timeoutMs) throws Exception {
         if (!running) throw new Exception("Закрыто");
-        int s = ++seq;
-        if (s <= 0 || s > 0xFFFF) { seq = 1; s = 1; }
+        int s = nextSeq();
         String full = String.format(Locale.US, "%s %d\r\n", cmd, s);
         writeRaw(full.getBytes(StandardCharsets.US_ASCII));
         if (payload != null && payload.length > 0) writeRaw(payload);
 
         long deadline = System.currentTimeMillis() + timeoutMs;
-        while (System.currentTimeMillis() < deadline) {
+        while (System.currentTimeMillis() < deadline && running) {
             Op2StreamParser.Token t = nextToken((int) Math.max(1, deadline - System.currentTimeMillis()));
             if (t == null) continue;
             if (t.type == Op2StreamParser.FRAME) {
@@ -249,31 +322,41 @@ public final class OpenPortClient {
     }
 
     private void writeRaw(byte[] data) throws Exception {
+        UsbDeviceConnection c = conn;
+        UsbEndpoint out = epOut;
+        if (c == null || out == null) throw new Exception("USB закрыт");
         int off = 0;
-        while (off < data.length) {
-            int n = conn.bulkTransfer(epOut, data, off, data.length - off, 1000);
-            if (n <= 0) throw new Exception("bulkTransfer OUT failed");
+        while (off < data.length && running) {
+            int n = c.bulkTransfer(out, data, off, data.length - off, 300);
+            if (n < 0) {
+                if (!running || conn != c) throw new Exception("USB закрыт");
+                continue;
+            }
+            if (n == 0) throw new Exception("bulkTransfer OUT failed");
             off += n;
         }
     }
 
     private void drainInput(int ms) {
+        UsbDeviceConnection c = conn;
+        if (c == null || epIn == null) return;
         long end = System.currentTimeMillis() + ms;
         while (System.currentTimeMillis() < end) {
-            int n = conn.bulkTransfer(epIn, usbChunk, usbChunk.length, 50);
+            int n = c.bulkTransfer(epIn, usbChunk, usbChunk.length, 50);
             if (n <= 0) break;
         }
     }
 
     private boolean readMore(long deadline) throws Exception {
         if (System.currentTimeMillis() >= deadline) return false;
+        UsbDeviceConnection c = conn;
+        if (c == null || epIn == null) throw new Exception("USB закрыт");
         int remain = (int) Math.max(1, deadline - System.currentTimeMillis());
-        int n = conn.bulkTransfer(epIn, usbChunk, usbChunk.length, Math.min(remain, 200));
-        if (n < 0) {
-            if (System.currentTimeMillis() >= deadline) return false;
-            return true;
+        int n = c.bulkTransfer(epIn, usbChunk, usbChunk.length, Math.min(remain, 100));
+        if (!running || conn != c) return false;
+        if (n <= 0) {
+            return System.currentTimeMillis() < deadline;
         }
-        if (n == 0) return false;
         parser.feed(usbChunk, n);
         return true;
     }

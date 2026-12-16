@@ -63,6 +63,10 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         if (c != null) c.sendCanFrame(id, data, len);
     });
 
+    static {
+        DIAG.setLogSink(msg -> STATE.logEvent(msg));
+    }
+
     public static volatile boolean overlayRequested = false;
     public static volatile boolean mainTabLights = false;
     public static volatile int maintenanceDueCount = 0;
@@ -145,9 +149,34 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     private final Runnable hideTpmsRunnable = () -> hideTpmsPopup();
     private final Runnable hideNoticeRunnable = () -> hideNoticePopup();
 
+    private final java.util.concurrent.ExecutorService diskExec = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread th = new Thread(r, "canbox-disk");
+        th.setDaemon(true);
+        return th;
+    });
+    private long lastErrLogAt = 0;
+
+    private void logThrottled(String prefix, Throwable t) {
+        long now = System.currentTimeMillis();
+        if (now - lastErrLogAt > 5000) {
+            lastErrLogAt = now;
+            STATE.logEvent(prefix + t);
+        }
+    }
+
     private final Runnable overlayTick = new Runnable() {
         @Override
         public void run() {
+            try {
+                overlayTickBody();
+            } catch (Throwable t) {
+                STATE.logEvent("Ошибка цикла оверлея: " + t);
+            }
+            ui.postDelayed(this, 120);
+        }
+    };
+
+    private void overlayTickBody() {
             long now = System.currentTimeMillis();
             boolean canOverlay = Settings.canDrawOverlays(CanboxService.this);
             boolean canFresh = now - lastCanFrameAt < 3000;
@@ -194,7 +223,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
 
             if (running && now - lastTripSaveAt > 5000) {
                 lastTripSaveAt = now;
-                saveTrip();
+                diskExec.execute(this::saveTrip);
             }
             if (now - lastDiagAt > 2000) {
                 lastDiagAt = now;
@@ -211,9 +240,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
             STATE.turnRight = DIAG.biuLights[1];
             STATE.hazard = DIAG.biuLights[2];
             STATE.brakeSwitch = DIAG.biuLights[3];
-            ui.postDelayed(this, 120);
-        }
-    };
+    }
 
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
         @Override
@@ -941,31 +968,41 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         } else if (lastEngineRunMs > 0 && now - lastEngineRunMs > 15000) {
             lastEngineRunMs = 0;
             if (STATE.tripDistKm >= 0.3) {
-                archiveCurrentTrip("остановка двигателя");
+                diskExec.execute(() -> {
+                    archiveCurrentTrip("остановка двигателя");
+                    saveTrip();
+                });
                 STATE.resetTrip();
-                saveTrip();
                 notifyStateChanged();
             }
         }
     }
 
     private void checkMaintenance(long now) {
-        java.util.List<MaintenanceItem> items = MaintenanceStore.load(this);
+        final java.util.List<MaintenanceItem> items = MaintenanceStore.loadCached(this, 2000);
         maintenanceDueCount = MaintenanceStore.dueCount(items, STATE.totalOdometerKm, toWarnKm);
-        for (MaintenanceItem it : items) {
-            int st = it.status(STATE.totalOdometerKm, toWarnKm);
-            if (st != MaintenanceItem.OK && !it.warned) {
-                it.warned = true;
-                MaintenanceStore.update(this, it);
-                double rem = it.remainingKm(STATE.totalOdometerKm);
-                String msg = st == MaintenanceItem.OVERDUE
-                        ? String.format(Locale.US, "%s: просрочено на %.0f км", it.title, -rem)
-                        : String.format(Locale.US, "%s: осталось %.0f км", it.title, rem);
-                STATE.logEvent("ТО: " + msg);
-                showNotice(st == MaintenanceItem.OVERDUE ? "⚠ ТО ПРОСРОЧЕНО" : "⚠ СКОРО ТЕХОБСЛУЖИВАНИЕ", msg, st == MaintenanceItem.OVERDUE);
-                notifyStateChanged();
+        if (items.isEmpty()) return;
+        final double odo = STATE.totalOdometerKm;
+        diskExec.execute(() -> {
+            for (MaintenanceItem it : items) {
+                int st = it.status(odo, toWarnKm);
+                if (st != MaintenanceItem.OK && !it.warned) {
+                    it.warned = true;
+                    MaintenanceStore.update(CanboxService.this, it);
+                    double rem = it.remainingKm(odo);
+                    String msg = st == MaintenanceItem.OVERDUE
+                            ? String.format(Locale.US, "%s: просрочено на %.0f км", it.title, -rem)
+                            : String.format(Locale.US, "%s: осталось %.0f км", it.title, rem);
+                    STATE.logEvent("ТО: " + msg);
+                    boolean overdue = st == MaintenanceItem.OVERDUE;
+                    String title = overdue ? "⚠ ТО ПРОСРОЧЕНО" : "⚠ СКОРО ТЕХОБСЛУЖИВАНИЕ";
+                    ui.post(() -> {
+                        showNotice(title, msg, overdue);
+                        notifyStateChanged();
+                    });
+                }
             }
-        }
+        });
     }
 
     private void showNotice(String title, String msg, boolean overdue) {
@@ -1086,6 +1123,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         if (logging) stopLogging();
         saveTrip();
         tw.close();
+        diskExec.shutdown();
         ui.removeCallbacks(overlayTick);
         ui.removeCallbacks(hideClimateRunnable);
         ui.removeCallbacks(hideTpmsRunnable);
@@ -1114,11 +1152,20 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     @Override public void onStatus(String status) { STATE.status = status; }
     @Override public void onFirmware(String fw) { STATE.firmware = fw; }
     @Override public void onVbatt(int mv) { STATE.vbattMv = mv; }
+    @Override public void onTxIdle() { DIAG.onTxIdle(); }
+    @Override public void onTxError(String error) {
+        DIAG.onTxError(error);
+        STATE.logEvent("CAN TX: " + error);
+    }
     @Override public void onCanFrame(int id, byte[] data, int len) {
         long now = System.currentTimeMillis();
         lastCanFrameAt = now;
         STATE.onFrame(id, data, len);
-        DIAG.onCanFrame(id, data, len, now);
+        try {
+            DIAG.onCanFrame(id, data, len, now);
+        } catch (Throwable t) {
+            logThrottled("Ошибка обработки диагностики: ", t);
+        }
         if (id == 0x281 && climatePopupEnabled) {
             ui.post(() -> maybeShowClimatePopup(false));
         }

@@ -172,51 +172,60 @@ public final class TpmsClient {
     }
 
     public void startReadLoop() throws Exception {
+        final UsbDeviceConnection c = conn;
+        final UsbEndpoint inEp = epIn;
+        if (c == null || inEp == null) return;
         int seed = (int) (System.currentTimeMillis() & 0xFF);
         long hsStart = System.currentTimeMillis();
         long lastHs = 0;
         long lastRx = System.currentTimeMillis();
-        long lastBulkInOk = System.currentTimeMillis();
         long lastKeepalive = 0;
-        int inTimeouts = 0;
+        boolean silenceLogged = false;
 
-        while (running) {
+        while (running && conn == c) {
             long now = System.currentTimeMillis();
             if (!state.handshaken) {
-                long interval = (now - hsStart > 120000) ? 5000 : 1000;
+                long interval = (now - hsStart > 60000) ? 3000 : 1000;
                 if (now - lastHs >= interval) {
                     lastHs = now;
                     write(TpmsProtocol.handshakePacket(seed));
                     lastKeepalive = now;
                 }
-            } else if (now - lastKeepalive >= 5000) {
+            } else if (now - lastKeepalive >= 10000) {
                 lastKeepalive = now;
                 write(TpmsProtocol.ackPacket());
             }
 
-            if (now - lastBulkInOk > 12000) {
-                listener.onTpmsLog("TPMS: bulk-IN молчит/ошибка >12 с (" + inTimeouts + " таймаутов) — переподключение");
-                throw new Exception("TPMS USB IN не отвечает >12 с");
+            if (now - lastRx > 90000) {
+                if (state.handshaken) {
+                    state.handshaken = false;
+                    hsStart = now;
+                }
+                if (!silenceLogged) {
+                    silenceLogged = true;
+                    listener.onTpmsLog("TPMS: нет пакетов >90 с — повторный handshake (USB не переподключается)");
+                }
             }
-            if (now - lastRx > 45000) {
-                listener.onTpmsLog("TPMS: нет пакетов >45 с — переподключение приёмника");
-                throw new Exception("TPMS нет данных >45 с");
+            if (!state.handshaken && now - hsStart > 120000 && now - lastRx > 120000) {
+                throw new Exception("TPMS приёмник не отвечает на handshake >120 с");
             }
 
-            int n = conn.bulkTransfer(epIn, rawBuf, rawBuf.length, 2000);
-            if (n < 0) {
-                inTimeouts++;
-                continue;
+            int n;
+            try {
+                n = c.bulkTransfer(inEp, rawBuf, rawBuf.length, 1000);
+            } catch (Exception e) {
+                if (!running || conn != c) break;
+                throw e;
             }
-            lastBulkInOk = System.currentTimeMillis();
-            inTimeouts = 0;
-            if (n == 0) continue;
+            if (!running || conn != c) break;
+            if (n <= 0) continue;
             lastRx = System.currentTimeMillis();
+            silenceLogged = false;
 
             int payloadLen = n;
             byte[] payload = rawBuf;
             if (chipType == TYPE_FTDI) {
-                payloadLen = TpmsProtocol.stripFtdiStatus(rawBuf, n, epIn.getMaxPacketSize(), payloadBuf);
+                payloadLen = TpmsProtocol.stripFtdiStatus(rawBuf, n, inEp.getMaxPacketSize(), payloadBuf);
                 payload = payloadBuf;
             }
             if (payloadLen > 0) {
@@ -234,9 +243,11 @@ public final class TpmsClient {
 
     private void write(byte[] data) {
         synchronized (writeLock) {
-            if (conn == null || epOut == null) return;
+            UsbDeviceConnection c = conn;
+            UsbEndpoint out = epOut;
+            if (c == null || out == null) return;
             try {
-                conn.bulkTransfer(epOut, data, data.length, 500);
+                c.bulkTransfer(out, data, data.length, 500);
             } catch (Exception ignored) {}
         }
     }
@@ -246,13 +257,14 @@ public final class TpmsClient {
         state.usbConnected = false;
         state.handshaken = false;
         synchronized (writeLock) {
-            if (conn != null) {
+            UsbDeviceConnection c = conn;
+            conn = null;
+            if (c != null) {
                 try {
                     if (chipType == TYPE_CP210X) ctrlOut(0x00, 0, 0);
-                    if (claimedIntf != null) conn.releaseInterface(claimedIntf);
+                    if (claimedIntf != null) c.releaseInterface(claimedIntf);
                 } catch (Exception ignored) {}
-                try { conn.close(); } catch (Exception ignored) {}
-                conn = null;
+                try { c.close(); } catch (Exception ignored) {}
             }
         }
         claimedIntf = null;

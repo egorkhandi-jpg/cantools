@@ -125,6 +125,10 @@ public final class V20Test {
         check(sessReq[0] == 0x7E1 && sessReq[1] == 2 && sessReq[2] == 0x10 && sessReq[3] == 0x03,
                 "TCM unlock starts with 10 03 extended session");
         respondSf(client, 0x7E9, t + 5, 0x50, 0x03);
+        int[] methReq = sent.get(sent.size() - 1);
+        check(methReq[0] == 0x7E1 && methReq[1] == 3 && methReq[2] == 0x22 && methReq[3] == 0x02 && methReq[4] == 0x50,
+                "then queries SecurityMethod 22 02 50");
+        respondSf(client, 0x7E9, t + 6, 0x62, 0x02, 0x50, 0x80);
         int[] verReq = sent.get(sent.size() - 1);
         check(verReq[0] == 0x7E1 && verReq[1] == 5 && verReq[2] == 0x22 && verReq[3] == 0x02 && verReq[4] == 0x51 && verReq[5] == 0x00 && verReq[6] == 0x01,
                 "then queries key version 22 02 51 00 01");
@@ -172,7 +176,7 @@ public final class V20Test {
         respondSf(client, 0x7E9, t + 10, 0x62, 0x10, 0xC6, 0x04);
         check("4".equals(client.getParamRows().get(8)[2]), "engaged gear 4");
 
-        t += 2500;
+        t += 13500;
         for (int i = 0; i < 6; i++) {
             client.tick(t, true);
             int[] last = sent.get(sent.size() - 1);
@@ -185,6 +189,7 @@ public final class V20Test {
         check(relock[0] == 0x7E1 && relock[2] == 0x10 && relock[3] == 0x03,
                 "TCM session TTL expiry triggers re-unlock via 10 03");
         respondSf(client, 0x7E9, t + 5, 0x50, 0x03);
+        respondSf(client, 0x7E9, t + 6, 0x62, 0x02, 0x50, 0x80);
         respondSf(client, 0x7E9, t + 10, 0x62, 0x02, 0x51, 0x00, 0x01, 0xC2);
         feedMultiFrameSeed(client, t + 20, seed);
         int ff2Idx = sent.size() - 1;
@@ -222,6 +227,7 @@ public final class V20Test {
         int[] zeroSess = sent.get(sent.size() - 1);
         check(zeroSess[0] == 0x7E1 && zeroSess[2] == 0x10 && zeroSess[3] == 0x03, "unlock retried after cooldown with 10 03");
         respondSf(client, 0x7E9, t + 5, 0x7F, 0x10, 0x7F);
+        respondSf(client, 0x7E9, t + 6, 0x62, 0x02, 0x50, 0x80);
         int[] zeroVer = sent.get(sent.size() - 1);
         check(zeroVer[0] == 0x7E1 && zeroVer[1] == 5 && zeroVer[3] == 0x02, "NRC 7F on 10 03 still proceeds to key-version query");
         respondSf(client, 0x7E9, t + 10, 0x7F, 0x22, 0x31);

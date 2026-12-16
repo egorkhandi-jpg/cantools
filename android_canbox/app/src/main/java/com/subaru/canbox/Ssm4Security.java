@@ -40,7 +40,52 @@ public final class Ssm4Security {
         }
     }
 
+    public static final int[] TCM_LEGACY_KEY_TABLE = {
+            0x9E99, 0x685C, 0x874D, 0xF11E, 0x27D4, 0xA967, 0xB63B, 0x7A37,
+            0xE23B, 0xA8D0, 0x9B82, 0xAC43, 0xE874, 0x7FC5, 0x7141, 0x8B44
+    };
+
+    private static final int[] LEGACY_SBOX = {
+            5, 6, 7, 1, 9, 12, 13, 8,
+            10, 13, 2, 11, 15, 4, 0, 3,
+            11, 4, 6, 0, 15, 2, 13, 9,
+            5, 12, 1, 10, 3, 13, 14, 8
+    };
+
     private Ssm4Security() {}
+
+    public static byte[] computeLegacyKey(int security, byte[] seed4) {
+        if (seed4 == null || seed4.length < 4) {
+            throw new IllegalArgumentException("Legacy SSM4 seed requires 4 bytes");
+        }
+        int s0 = seed4[0] & 0xFF, s1 = seed4[1] & 0xFF, s2 = seed4[2] & 0xFF, s3 = seed4[3] & 0xFF;
+        int s32 = security == 5
+                ? ((s2 << 24) | (s1 << 16) | (s3 << 8) | s0)
+                : ((s2 << 24) | (s0 << 16) | (s1 << 8) | s3);
+        int[] v = new int[18];
+        v[0] = s32 & 0xFFFF;
+        v[1] = (s32 >> 16) & 0xFFFF;
+        v[2] = (v[1] ^ legacyF(TCM_LEGACY_KEY_TABLE[15] ^ v[0])) & 0xFFFF;
+        v[3] = (v[0] ^ legacyF(TCM_LEGACY_KEY_TABLE[14] ^ v[2])) & 0xFFFF;
+        for (int i = 3; i <= 16; i++) {
+            v[i + 1] = (v[i - 1] ^ legacyF(TCM_LEGACY_KEY_TABLE[16 - i] ^ v[i])) & 0xFFFF;
+        }
+        int k = ((v[17] << 16) | v[16]) & 0xFFFFFFFF;
+        if (security == 5) {
+            return new byte[]{(byte) k, (byte) (k >> 8), (byte) (k >> 24), (byte) (k >> 16)};
+        }
+        return new byte[]{(byte) k, (byte) (k >> 16), (byte) (k >> 8), (byte) (k >> 24)};
+    }
+
+    private static int legacyF(int x) {
+        x &= 0xFFFF;
+        int i3 = ((x & 1) << 4) | ((x >> 12) & 0xF);
+        int i2 = (x >> 8) & 0x1F;
+        int i1 = (x >> 4) & 0x1F;
+        int i0 = x & 0x1F;
+        int y = (LEGACY_SBOX[i3] << 12) | (LEGACY_SBOX[i2] << 8) | (LEGACY_SBOX[i1] << 4) | LEGACY_SBOX[i0];
+        return (((y & 7) << 13) | (y >> 3)) & 0xFFFF;
+    }
 
     public static byte[] computeKey(byte[] key16, byte[] seed16) {
         if (key16 == null || key16.length != 16 || seed16 == null || seed16.length < 16) {

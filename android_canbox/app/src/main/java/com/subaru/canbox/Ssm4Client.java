@@ -33,6 +33,7 @@ public final class Ssm4Client {
         final String unit;
         int didIdx = 0;
         int unsupportedMask = 0;
+        boolean relockTried = false;
         volatile String value = "—";
         volatile String error = "";
         volatile long updatedAt = 0;
@@ -101,9 +102,18 @@ public final class Ssm4Client {
     private static final int KIND_SEC_SEED = 10;
     private static final int KIND_SEC_KEY = 11;
     private static final int KIND_TCM_SESSION = 12;
+    private static final int KIND_TCM_KEEPALIVE = 13;
+    private static final int KIND_SEC_METHOD = 14;
 
-    private static final long TCM_SESSION_TTL_MS = 4000;
-    private static final long TCM_UNLOCK_RETRY_MS = 5000;
+    private static final long TCM_SESSION_TTL_MS = 15000;
+    private static final long TCM_KEEPALIVE_MS = 1500;
+    private static final long TCM_UNLOCK_RETRY_MS = 4000;
+    private static final long LIGHT_TIMEOUT_MS = 350;
+    private static final long LIGHT_BACKOFF_MS = 2500;
+
+    public interface LogSink {
+        void log(String msg);
+    }
 
     private static final class Job {
         int kind;
@@ -132,10 +142,16 @@ public final class Ssm4Client {
     private long deadlineMs = 0;
     private long nextPollAt = 0;
     private int pollIdx = 0;
-    private int lightIdx = 0;
+    private int lightCursor = 0;
     private int schedTick = 0;
     private long tcmUnlockedAt = 0;
+    private long lastTcmTxAt = 0;
     private long tcmUnlockCooldownUntil = 0;
+    private boolean tcmSessionActive = false;
+    private int secDelayRetries = 0;
+    private long lastNowMs = 0;
+    private final long[] lightBackoffUntil = new long[LIGHT_DIDS.length];
+    private final int[] lightFailCount = new int[LIGHT_DIDS.length];
     private byte[] tcmCryptKey = Ssm4Security.TCM_KEY_V1;
     private volatile boolean pollingEnabled = false;
     private volatile boolean lightsEnabled = false;
@@ -144,10 +160,20 @@ public final class Ssm4Client {
     private volatile String clearResult = "";
     private volatile boolean dtcScanComplete = false;
     private boolean clearAfterSession = false;
+    private volatile LogSink logSink;
 
     public Ssm4Client(Transport t) {
         this.transport = t;
         this.txIso = new IsoTpTx(t);
+    }
+
+    public void setLogSink(LogSink sink) {
+        this.logSink = sink;
+    }
+
+    private void log(String msg) {
+        LogSink s = logSink;
+        if (s != null) s.log(msg);
     }
 
     private static String blockName(int txId) {
@@ -163,7 +189,7 @@ public final class Ssm4Client {
 
     public synchronized void setPolling(boolean en) {
         pollingEnabled = en;
-        if (!en && active != null && (active.kind == KIND_POLL || (active.kind >= KIND_SEC_VERSION && active.kind <= KIND_TCM_SESSION)) && active.txId != BIU_TX) {
+        if (!en && active != null && (active.kind == KIND_POLL || (active.kind >= KIND_SEC_VERSION && active.kind <= KIND_SEC_METHOD)) && active.txId != BIU_TX) {
             active = null;
             iso.reset();
             txIso.reset();
@@ -255,11 +281,70 @@ public final class Ssm4Client {
 
     private boolean needsTcmUnlock(Param p, long nowMs) {
         if (p.txId != 0x7E1 || p.isFixedPid()) return false;
+        if (p.unsupportedMask == (1 << p.dids.length) - 1) return false;
         if (nowMs < tcmUnlockCooldownUntil) return false;
+        if (!tcmSessionActive) return true;
         return nowMs - tcmUnlockedAt > TCM_SESSION_TTL_MS;
     }
 
+    private int nextLightIndex(long nowMs) {
+        for (int k = 0; k < LIGHT_DIDS.length; k++) {
+            int idx = (lightCursor + k) % LIGHT_DIDS.length;
+            if (nowMs >= lightBackoffUntil[idx]) {
+                lightCursor = (idx + 1) % LIGHT_DIDS.length;
+                return idx;
+            }
+        }
+        return -1;
+    }
+
+    private static int lightIndexOfDid(int did) {
+        for (int i = 0; i < LIGHT_DIDS.length; i++) {
+            if (LIGHT_DIDS[i] == did) return i;
+        }
+        return -1;
+    }
+
+    private long responseTimeoutFor(Job j) {
+        if (j.kind == KIND_TCM_KEEPALIVE) return 60;
+        if (j.kind == KIND_POLL && j.txId == BIU_TX) return LIGHT_TIMEOUT_MS;
+        return j.payload.length > 7 ? 1200 : 900;
+    }
+
+    public synchronized void onTxIdle() {
+        if (active != null) {
+            if (active.kind == KIND_TCM_KEEPALIVE) {
+                finishKeepalive(lastNowMs);
+            } else {
+                deadlineMs = Math.max(deadlineMs, lastNowMs + responseTimeoutFor(active));
+            }
+        }
+    }
+
+    public synchronized void onTxError(String error) {
+        if (active == null) return;
+        Job failed = active;
+        active = null;
+        iso.reset();
+        txIso.reset();
+        onJobFailed(failed, "ошибка TX", lastNowMs);
+        nextPollAt = lastNowMs + 200;
+    }
+
+    private void finishKeepalive(long nowMs) {
+        Job next = active.retryJob;
+        lastTcmTxAt = nowMs;
+        active = null;
+        if (next != null) {
+            active = next;
+            sendActive(nowMs);
+        } else {
+            nextPollAt = nowMs + 60;
+        }
+    }
+
     public synchronized void tick(long nowMs, boolean canTxAllowed) {
+        lastNowMs = nowMs;
         if (active != null) {
             if (txIso.isActive()) {
                 int st = txIso.tick(active.txId, nowMs);
@@ -273,7 +358,11 @@ public final class Ssm4Client {
                 }
             }
             if (nowMs > deadlineMs) {
-                boolean wasUrgent = active.kind != KIND_POLL && (active.kind < KIND_SEC_VERSION || active.kind > KIND_TCM_SESSION);
+                if (active.kind == KIND_TCM_KEEPALIVE) {
+                    finishKeepalive(nowMs);
+                    return;
+                }
+                boolean wasUrgent = active.kind != KIND_POLL && (active.kind < KIND_SEC_VERSION || active.kind > KIND_SEC_METHOD);
                 if (active.retries < 1 && wasUrgent) {
                     active.retries++;
                     sendActive(nowMs);
@@ -284,7 +373,7 @@ public final class Ssm4Client {
                 iso.reset();
                 txIso.reset();
                 onJobFailed(failed, "таймаут ответа", nowMs);
-                nextPollAt = nowMs + 200;
+                nextPollAt = nowMs + (failed.txId == BIU_TX ? 80 : 200);
             }
             return;
         }
@@ -297,12 +386,17 @@ public final class Ssm4Client {
         if (nowMs < nextPollAt) return;
         schedTick++;
         if (lightsEnabled && (!pollingEnabled || (schedTick & 1) == 1)) {
-            int did = LIGHT_DIDS[lightIdx];
-            lightIdx = (lightIdx + 1) % LIGHT_DIDS.length;
-            active = makeJob(KIND_POLL, BIU_TX, BIU_RX, did,
-                    new byte[]{0x22, (byte) (did >> 8), (byte) (did & 0xFF)});
-            sendActive(nowMs);
-        } else if (pollingEnabled) {
+            int idx = nextLightIndex(nowMs);
+            if (idx >= 0) {
+                int did = LIGHT_DIDS[idx];
+                active = makeJob(KIND_POLL, BIU_TX, BIU_RX, did,
+                        new byte[]{0x22, (byte) (did >> 8), (byte) (did & 0xFF)});
+                sendActive(nowMs);
+                return;
+            }
+            if (!pollingEnabled) return;
+        }
+        if (pollingEnabled) {
             Param p = PARAMS[pollIdx];
             pollIdx = (pollIdx + 1) % PARAMS.length;
             int did = p.did();
@@ -314,6 +408,12 @@ public final class Ssm4Client {
                 sess.param = p;
                 sess.retryJob = pollJob;
                 active = sess;
+                log("TCM: разблокировка перед $" + String.format(Locale.US, "%04X", did));
+            } else if (p.txId == 0x7E1 && !p.isFixedPid() && tcmSessionActive
+                    && nowMs - lastTcmTxAt >= TCM_KEEPALIVE_MS) {
+                Job ka = makeJob(KIND_TCM_KEEPALIVE, 0x7E1, 0x7E9, 0, new byte[]{0x3E, (byte) 0x80});
+                ka.retryJob = pollJob;
+                active = ka;
             } else {
                 active = pollJob;
             }
@@ -324,7 +424,8 @@ public final class Ssm4Client {
     private void sendActive(long nowMs) {
         iso.reset();
         txIso.reset();
-        deadlineMs = nowMs + (active.payload.length > 7 ? 1200 : 900);
+        deadlineMs = nowMs + responseTimeoutFor(active);
+        if (active.txId == 0x7E1) lastTcmTxAt = nowMs;
         if (active.kind != KIND_POLL) {
             status = describeJob(active) + "...";
         }
@@ -338,15 +439,18 @@ public final class Ssm4Client {
             case KIND_FREEZE_UDS: return "Стоп-кадр " + IsoTp.hex(j.payload, j.payload.length);
             case KIND_CLEAR_UDS: return "Сброс ошибок " + blockName(j.txId);
             case KIND_SESSION_EXT: return "Расширенная сессия";
+            case KIND_TCM_KEEPALIVE: return "TCM TesterPresent";
             case KIND_SEC_VERSION:
             case KIND_SEC_SEED:
             case KIND_SEC_KEY:
+            case KIND_SEC_METHOD:
             case KIND_TCM_SESSION: return "Разблокировка TCM (SSM4)";
             default: return "Опрос SSM4";
         }
     }
 
     public synchronized void onCanFrame(int id, byte[] data, int len, long nowMs) {
+        lastNowMs = nowMs;
         if (active == null || id != active.rxId) return;
         if (txIso.isActive()) {
             int st = txIso.onFrame(active.txId, data, len, nowMs);
@@ -374,6 +478,15 @@ public final class Ssm4Client {
             deadlineMs = nowMs + 2000;
             return;
         }
+        if (r == IsoTp.ERROR) {
+            Job failed = active;
+            active = null;
+            iso.reset();
+            txIso.reset();
+            onJobFailed(failed, "ошибка ISO-TP", nowMs);
+            nextPollAt = nowMs + 150;
+            return;
+        }
         if (r != IsoTp.COMPLETE) return;
         int n = iso.getLastRxLen();
         if (n < 1) return;
@@ -397,19 +510,26 @@ public final class Ssm4Client {
             if ((rxMsg[0] & 0xFF) == 0x62 && n >= 4) {
                 int did = ((rxMsg[1] & 0xFF) << 8) | (rxMsg[2] & 0xFF);
                 if (done.txId == BIU_TX) {
-                    for (int i = 0; i < LIGHT_DIDS.length; i++) {
-                        if (LIGHT_DIDS[i] == did) {
-                            biuLights[i] = (rxMsg[3] & 0xFF) != 0 ? 1 : 0;
+                    int li = lightIndexOfDid(did);
+                    if (li >= 0) {
+                        biuLights[li] = (rxMsg[3] & 0xFF) != 0 ? 1 : 0;
+                        if (lightFailCount[li] >= 2) {
+                            log("BIU: связь восстановлена ($" + String.format(Locale.US, "%04X", did) + ")");
                         }
+                        lightFailCount[li] = 0;
+                        lightBackoffUntil[li] = 0;
                     }
                 } else {
                     if (did == done.did && done.param != null) {
                         Param p = done.param;
                         p.value = formatParam(p.did(), rxMsg, n);
                         p.error = "";
+                        p.relockTried = false;
+                        p.unsupportedMask = 0;
                         p.updatedAt = nowMs;
                         if (p.txId == 0x7E1 && !p.isFixedPid()) {
                             tcmUnlockedAt = nowMs;
+                            tcmSessionActive = true;
                         }
                     }
                     status = "SSM4 опрос активен";
@@ -420,7 +540,16 @@ public final class Ssm4Client {
 
         switch (done.kind) {
             case KIND_TCM_SESSION:
-                startTcmKeyVersion(done, nowMs);
+                startTcmMethod(done, nowMs);
+                break;
+            case KIND_SEC_METHOD:
+                if ((rxMsg[0] & 0xFF) == 0x62 && n >= 4 && (rxMsg[3] & 0xFF) != 0) {
+                    log("TCM: SecurityMethod=$" + String.format(Locale.US, "%02X", rxMsg[3] & 0xFF) + " (AES)");
+                    startTcmKeyVersion(done, nowMs);
+                } else {
+                    log("TCM: SecurityMethod=0 (legacy 4-байтный seed)");
+                    startTcmSeed(done, nowMs);
+                }
                 break;
             case KIND_SEC_VERSION:
                 if ((rxMsg[0] & 0xFF) == 0x62 && n >= 4) {
@@ -430,9 +559,10 @@ public final class Ssm4Client {
                 startTcmSeed(done, nowMs);
                 break;
             case KIND_SEC_SEED:
-                if ((rxMsg[0] & 0xFF) == 0x67 && n >= 18) {
-                    byte[] seed = new byte[16];
-                    System.arraycopy(rxMsg, 2, seed, 0, 16);
+                if ((rxMsg[0] & 0xFF) == 0x67 && n >= 6) {
+                    int seedLen = n >= 18 ? 16 : 4;
+                    byte[] seed = new byte[seedLen];
+                    System.arraycopy(rxMsg, 2, seed, 0, seedLen);
                     boolean allZero = true;
                     for (byte b : seed) {
                         if (b != 0) {
@@ -442,14 +572,26 @@ public final class Ssm4Client {
                     }
                     if (allZero) {
                         tcmUnlockedAt = nowMs;
+                        tcmSessionActive = true;
                         tcmUnlockCooldownUntil = 0;
+                        secDelayRetries = 0;
+                        log("TCM: сессия уже разблокирована (нулевой seed)");
                         resumeAfterUnlock(done, nowMs);
                     } else {
-                        byte[] key = Ssm4Security.computeKey(tcmCryptKey, seed);
-                        byte[] payload = new byte[18];
-                        payload[0] = 0x27;
-                        payload[1] = 0x04;
-                        System.arraycopy(key, 0, payload, 2, 16);
+                        byte[] payload;
+                        if (seedLen == 16) {
+                            byte[] key = Ssm4Security.computeKey(tcmCryptKey, seed);
+                            payload = new byte[18];
+                            payload[0] = 0x27;
+                            payload[1] = 0x04;
+                            System.arraycopy(key, 0, payload, 2, 16);
+                        } else {
+                            byte[] key = Ssm4Security.computeLegacyKey(3, seed);
+                            payload = new byte[6];
+                            payload[0] = 0x27;
+                            payload[1] = 0x04;
+                            System.arraycopy(key, 0, payload, 2, 4);
+                        }
                         Job k = makeJob(KIND_SEC_KEY, 0x7E1, 0x7E9, 0, payload);
                         k.param = done.param;
                         k.retryJob = done.retryJob;
@@ -457,13 +599,16 @@ public final class Ssm4Client {
                         sendActive(nowMs);
                     }
                 } else {
-                    failTcmUnlock(done, "Неверный формат seed TCM", nowMs);
+                    failTcmUnlock(done, "Неверный формат seed TCM (" + n + " б)", nowMs);
                 }
                 break;
             case KIND_SEC_KEY:
                 if ((rxMsg[0] & 0xFF) == 0x67 && n >= 2 && (rxMsg[1] & 0xFF) == 0x04) {
                     tcmUnlockedAt = nowMs;
+                    tcmSessionActive = true;
                     tcmUnlockCooldownUntil = 0;
+                    secDelayRetries = 0;
+                    log("TCM: разблокирован (Security $03)");
                     resumeAfterUnlock(done, nowMs);
                 } else {
                     failTcmUnlock(done, "Неверный ответ ключа TCM", nowMs);
@@ -532,6 +677,15 @@ public final class Ssm4Client {
         }
     }
 
+    private void startTcmMethod(Job from, long nowMs) {
+        Job m = makeJob(KIND_SEC_METHOD, 0x7E1, 0x7E9, 0x0250,
+                new byte[]{0x22, 0x02, 0x50});
+        m.param = from.param;
+        m.retryJob = from.retryJob;
+        active = m;
+        sendActive(nowMs);
+    }
+
     private void startTcmKeyVersion(Job from, long nowMs) {
         Job v = makeJob(KIND_SEC_VERSION, 0x7E1, 0x7E9, 0x0251,
                 new byte[]{0x22, 0x02, 0x51, 0x00, 0x01});
@@ -565,12 +719,28 @@ public final class Ssm4Client {
         iso.reset();
         txIso.reset();
         tcmUnlockedAt = 0;
+        tcmSessionActive = false;
+        secDelayRetries = 0;
         tcmUnlockCooldownUntil = nowMs + TCM_UNLOCK_RETRY_MS;
         for (Param p : PARAMS) {
             if (p.txId == 0x7E1 && !p.isFixedPid() && p.updatedAt == 0) p.error = why;
         }
         status = why;
+        log("TCM: ошибка разблокировки — " + why);
         nextPollAt = nowMs + 200;
+    }
+
+    private void noteBiuLightFailure(Job j, long nowMs, String why) {
+        if (j.txId != BIU_TX) return;
+        int li = lightIndexOfDid(j.did);
+        if (li < 0) return;
+        lightFailCount[li]++;
+        if (lightFailCount[li] >= 2) {
+            if (lightFailCount[li] == 2) {
+                log("BIU: $" + String.format(Locale.US, "%04X", j.did) + " " + why + " — пауза опроса 2,5 с");
+            }
+            lightBackoffUntil[li] = nowMs + LIGHT_BACKOFF_MS;
+        }
     }
 
     private void requestReadDtcsQuiet() {
@@ -594,7 +764,11 @@ public final class Ssm4Client {
         txIso.reset();
         nextPollAt = nowMs + 250;
         if (j.kind == KIND_TCM_SESSION) {
-            startTcmKeyVersion(j, nowMs);
+            startTcmMethod(j, nowMs);
+            return;
+        }
+        if (j.kind == KIND_SEC_METHOD) {
+            startTcmSeed(j, nowMs);
             return;
         }
         if (j.kind == KIND_SEC_VERSION) {
@@ -602,22 +776,51 @@ public final class Ssm4Client {
             startTcmSeed(j, nowMs);
             return;
         }
+        if (j.kind == KIND_SEC_SEED && nrc == 0x37 && secDelayRetries < 2) {
+            secDelayRetries++;
+            log("TCM: NRC 37 (задержка seed) — повтор " + secDelayRetries);
+            active = j;
+            sendActive(nowMs);
+            return;
+        }
         if (j.kind == KIND_SEC_SEED || j.kind == KIND_SEC_KEY) {
             failTcmUnlock(j, String.format(Locale.US, "TCM доступ NRC %02X", nrc), nowMs);
             return;
         }
         if (j.kind == KIND_POLL) {
+            if (j.txId == BIU_TX) {
+                noteBiuLightFailure(j, nowMs, String.format(Locale.US, "NRC %02X", nrc));
+                return;
+            }
             if (j.param != null) {
+                Param p = j.param;
                 String err = String.format(Locale.US, "NRC %02X", nrc);
-                if (nrc == 0x31 || nrc == 0x11) {
-                    j.param.markUnsupported(err);
-                } else {
-                    if (j.txId == 0x7E1 && (nrc == 0x33 || nrc == 0x7F) && !j.param.isFixedPid()) {
+                if (p.txId == 0x7E1 && !p.isFixedPid()
+                        && (nrc == 0x12 || nrc == 0x31 || nrc == 0x33 || nrc == 0x7F || nrc == 0x11)) {
+                    if (tcmSessionActive && !p.relockTried) {
+                        p.relockTried = true;
+                        tcmSessionActive = false;
                         tcmUnlockedAt = 0;
-                        err = String.format(Locale.US, "NRC %02X (сессия)", nrc);
+                        p.error = err + " (сессия)";
+                        log("TCM: $" + String.format(Locale.US, "%04X", j.did) + " " + err + " — повторная разблокировка");
+                        nextPollAt = nowMs + 120;
+                        return;
                     }
-                    j.param.error = err;
+                    if (tcmSessionActive) {
+                        p.markUnsupported(err);
+                        log("TCM: $" + String.format(Locale.US, "%04X", j.did) + " не поддерживается (" + err + ")");
+                        return;
+                    }
+                    if (nowMs >= tcmUnlockCooldownUntil) {
+                        tcmUnlockedAt = 0;
+                        p.error = err + " (сессия)";
+                        nextPollAt = nowMs + 120;
+                        return;
+                    }
+                    p.error = err;
+                    return;
                 }
+                p.error = err;
             }
             return;
         }
@@ -655,7 +858,11 @@ public final class Ssm4Client {
 
     private void onJobFailed(Job j, String why, long nowMs) {
         if (j.kind == KIND_TCM_SESSION) {
-            startTcmKeyVersion(j, nowMs);
+            startTcmMethod(j, nowMs);
+            return;
+        }
+        if (j.kind == KIND_SEC_METHOD) {
+            startTcmSeed(j, nowMs);
             return;
         }
         if (j.kind == KIND_SEC_VERSION) {
@@ -668,7 +875,17 @@ public final class Ssm4Client {
             return;
         }
         if (j.kind == KIND_POLL) {
-            if (j.param != null) j.param.error = why;
+            if (j.txId == BIU_TX) {
+                noteBiuLightFailure(j, nowMs, why);
+                return;
+            }
+            if (j.param != null) {
+                j.param.error = why;
+                if (j.txId == 0x7E1 && !j.param.isFixedPid()) {
+                    tcmSessionActive = false;
+                    tcmUnlockedAt = 0;
+                }
+            }
             return;
         }
         if (j.kind == KIND_DTC_UDS && j.txId == 0x7E0) {
