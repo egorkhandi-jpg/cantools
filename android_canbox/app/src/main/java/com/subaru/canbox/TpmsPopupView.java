@@ -13,7 +13,6 @@ public final class TpmsPopupView extends LinearLayout {
     private final TextView titleTv;
     private final TextView normTv;
     private final TextView alarmTv;
-    private final TextView spareTv;
     private final GradientDrawable bg;
 
     public TpmsPopupView(Context ctx) {
@@ -58,9 +57,6 @@ public final class TpmsPopupView extends LinearLayout {
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
         footer.addView(normTv, nlp);
 
-        spareTv = new TextView(ctx);
-        spareTv.setTextSize(12.5f);
-        footer.addView(spareTv);
         addView(footer);
         setTheme(UiTheme.get(ctx));
     }
@@ -108,15 +104,6 @@ public final class TpmsPopupView extends LinearLayout {
             alarmTv.setText("ПОЛУЧЕНО " + s.seenCount() + " / 4");
             alarmTv.setTextColor(t.muted);
             alarmTv.setBackgroundColor(t.chipBg);
-        }
-
-        TpmsProtocol.Wheel sp = s.wheels[4];
-        if (sp.seen) {
-            spareTv.setText(String.format(Locale.US, "Запаска: %.1f бар / %d°C", sp.bar(), sp.tempC));
-            spareTv.setTextColor(sp.isAlarm(now) ? t.red : t.muted);
-        } else {
-            spareTv.setText("Запаска: нет датчика");
-            spareTv.setTextColor(t.muted);
         }
     }
 

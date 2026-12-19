@@ -8,6 +8,7 @@ public final class TpmsProtocol {
     public static final int WARN_HP_KPA = 320;
     public static final int WARN_LP_KPA = 180;
     public static final int WARN_HT_C = 75;
+    public static final long STALE_MS = 180_000L;
 
     public static final int ID_FL = 0x00;
     public static final int ID_FR = 0x01;
@@ -180,7 +181,7 @@ public final class TpmsProtocol {
         public boolean hasBatVoltage() { return rawBat > 0 && rawBat < 60; }
 
         public boolean isStale(long nowMs) {
-            return seen && lastSeenMs > 0 && (nowMs - lastSeenMs > 30000);
+            return seen && lastSeenMs > 0 && (nowMs - lastSeenMs > STALE_MS);
         }
 
         public boolean isAlarm(long nowMs) {
@@ -251,6 +252,7 @@ public final class TpmsProtocol {
             w.counter = frame[8] & 0xFF;
             w.lastSeenMs = lastRxMs;
             w.seen = true;
+            handshaken = true;
             newDataSeq++;
             return true;
         }
@@ -264,7 +266,7 @@ public final class TpmsProtocol {
         public synchronized boolean hasAlarm() {
             long now = System.currentTimeMillis();
             for (int i = 0; i < 4; i++) if (wheels[i].isAlarm(now)) return true;
-            return wheels[4].seen && wheels[4].isAlarm(now);
+            return false;
         }
 
         public synchronized String compactLine() {
@@ -297,9 +299,6 @@ public final class TpmsProtocol {
                 sb.append(w.label).append(' ');
                 if (!w.seen) sb.append("—");
                 else sb.append(String.format(Locale.US, "%.1fб/%d°", w.bar(), w.tempC));
-            }
-            if (wheels[4].seen) {
-                sb.append("  Зап: ").append(String.format(Locale.US, "%.1fб/%d°", wheels[4].bar(), wheels[4].tempC));
             }
             if (!lastRawHex.isEmpty()) sb.append("\n  raw: ").append(lastRawHex);
             return sb.toString();

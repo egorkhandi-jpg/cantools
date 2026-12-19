@@ -137,6 +137,7 @@ public final class Ssm4Client {
     private static final int[] LIGHT_DIDS = {0x10A5, 0x10A6, 0x1169, 0x1045};
 
     public volatile int[] biuLights = {-1, -1, -1, -1};
+    public volatile int cruiseSetSpeed = -1;
 
     private Job active = null;
     private long deadlineMs = 0;
@@ -155,6 +156,8 @@ public final class Ssm4Client {
     private byte[] tcmCryptKey = Ssm4Security.TCM_KEY_V1;
     private volatile boolean pollingEnabled = false;
     private volatile boolean lightsEnabled = false;
+    private volatile boolean cruiseEnabled = false;
+    private long nextCruisePollAt = 0;
     private volatile String status = "Опрос выключен";
     private volatile String freezeText = "";
     private volatile String clearResult = "";
@@ -185,6 +188,14 @@ public final class Ssm4Client {
 
     public synchronized void setLightsPolling(boolean en) {
         lightsEnabled = en;
+    }
+
+    public synchronized void setCruisePolling(boolean en) {
+        cruiseEnabled = en;
+        if (!en) {
+            cruiseSetSpeed = -1;
+            nextCruisePollAt = 0;
+        }
     }
 
     public synchronized void setPolling(boolean en) {
@@ -384,6 +395,13 @@ public final class Ssm4Client {
             return;
         }
         if (nowMs < nextPollAt) return;
+        if (cruiseEnabled && nowMs >= nextCruisePollAt) {
+            nextCruisePollAt = nowMs + 2000;
+            active = makeJob(KIND_POLL, 0x7E0, 0x7E8, 0x10E3,
+                    new byte[]{0x22, 0x10, (byte) 0xE3});
+            sendActive(nowMs);
+            return;
+        }
         schedTick++;
         if (lightsEnabled && (!pollingEnabled || (schedTick & 1) == 1)) {
             int idx = nextLightIndex(nowMs);
@@ -520,6 +538,10 @@ public final class Ssm4Client {
                         lightBackoffUntil[li] = 0;
                     }
                 } else {
+                    if (done.txId == 0x7E0 && did == 0x10E3 && n >= 4) {
+                        int v = rxMsg[3] & 0xFF;
+                        cruiseSetSpeed = (v >= 1 && v <= 254) ? v : -1;
+                    }
                     if (did == done.did && done.param != null) {
                         Param p = done.param;
                         p.value = formatParam(p.did(), rxMsg, n);
@@ -877,6 +899,10 @@ public final class Ssm4Client {
         if (j.kind == KIND_POLL) {
             if (j.txId == BIU_TX) {
                 noteBiuLightFailure(j, nowMs, why);
+                return;
+            }
+            if (j.txId == 0x7E0 && j.did == 0x10E3) {
+                nextCruisePollAt = nowMs + 4000;
                 return;
             }
             if (j.param != null) {

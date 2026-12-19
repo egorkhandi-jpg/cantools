@@ -53,10 +53,10 @@ public final class Op2StreamParser {
                 continue;
             }
             byte c = buf[pos + 2];
-            if (c >= '1' && c <= '6') {
+            if (c == '5') {
                 if (len - pos < 4) return null;
                 int flen = buf[pos + 3] & 0xFF;
-                if (flen < 9 || flen > 300) {
+                if (flen < 9 || flen > 17) {
                     pos += 2;
                     continue;
                 }
@@ -74,11 +74,21 @@ public final class Op2StreamParser {
             }
 
             int end = -1;
-            for (int i = pos + 3; i < len; i++) {
-                if (buf[i] == '\n') {
+            boolean binaryGarbage = false;
+            for (int i = pos + 3; i < len && i - pos <= 4096; i++) {
+                int b = buf[i] & 0xFF;
+                if (b == '\n') {
                     end = i;
                     break;
                 }
+                if ((b < 0x20 && b != '\r' && b != '\t') || b > 0x7E) {
+                    binaryGarbage = true;
+                    break;
+                }
+            }
+            if (binaryGarbage) {
+                pos += 2;
+                continue;
             }
             if (end < 0) {
                 if (len - pos > 4096) pos += 2;

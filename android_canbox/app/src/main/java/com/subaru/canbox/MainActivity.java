@@ -63,7 +63,7 @@ public final class MainActivity extends Activity {
     private TextView totalOdoTv, totalMhTv, driveTimeTv;
     private TextView tripKpi, tripAvg, tripNow, mainLogBtn, tripsHistoryBox;
     private View fuelFill;
-    private TextView speedTv, gearTv, rpmTv, tempCool, tempOil, tempCvt, turnLeftTv, turnRightTv;
+    private TextView speedTv, gearTv, rpmTv, tempCool, tempOil, tempCvt, turnLeftTv, turnRightTv, ambHomeVal;
     private TextView stVolt, stIllum, stWheel, stPark, stGas, stBrake;
     private View gasFill, brakeFill;
 
@@ -90,7 +90,7 @@ public final class MainActivity extends Activity {
     private boolean autoScroll = true;
 
     private TextView setOverlayDiag, setPermStatus, setUsbStatus, setLogStatus, setLogBtn;
-    private TextView overlayOffSeg, overlayOnSeg;
+    private TextView overlayOffSeg, overlayOnSeg, cruiseIconSeg, cruiseSpeedSeg;
     private final TextView[] themeSegs = new TextView[3];
     private final TextView[] toggleBtns = new TextView[4];
 
@@ -204,6 +204,7 @@ public final class MainActivity extends Activity {
         logBtn = null;
         gearBtn = null;
         ambPill = null;
+        ambHomeVal = null;
 
         if (tab == TAB_LOG || tab == TAB_SET) {
             TextView back = btn("←", 1);
@@ -223,11 +224,13 @@ public final class MainActivity extends Activity {
             title.setLetterSpacing(0.04f);
             headerLeft.addView(title);
 
-            ambPill = txt("", 13, th.light ? 0xFF0277BD : 0xFF81D4FA, true);
-            ambPill.setSingleLine(true);
-            ambPill.setBackground(round(th.light ? 0xFFE3F0FF : 0x1481D4FA, 9, th.light ? 0x661565C0 : 0x4D81D4FA, 1));
-            ambPill.setPadding(u(10), u(5), u(10), u(5));
-            headerLeft.addView(ambPill, marginStart(u(12)));
+            if (tab != TAB_HOME) {
+                ambPill = txt("", 13, th.light ? 0xFF0277BD : 0xFF81D4FA, true);
+                ambPill.setSingleLine(true);
+                ambPill.setBackground(round(th.light ? 0xFFE3F0FF : 0x1481D4FA, 9, th.light ? 0x661565C0 : 0x4D81D4FA, 1));
+                ambPill.setPadding(u(10), u(5), u(10), u(5));
+                headerLeft.addView(ambPill, marginStart(u(12)));
+            }
         }
 
         canPill = pill("");
@@ -301,38 +304,39 @@ public final class MainActivity extends Activity {
         LinearLayout spLine = new LinearLayout(this);
         spLine.setOrientation(LinearLayout.HORIZONTAL);
         spLine.setGravity(Gravity.BOTTOM);
-        speedTv = txt("0", 46, th.txt, true);
+        speedTv = txt("0", 44, th.txt, true);
         spLine.addView(speedTv);
         spLine.addView(txt("км/ч", 14, th.muted, false), marginStart(u(3)));
-        gearTv = txt("?", 17, th.accent, true);
+        gearTv = txt("?", 30, th.accent, true);
         gearTv.setGravity(Gravity.CENTER);
-        gearTv.setBackground(round(th.gearBg, 7, 0, 0));
-        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(u(38), u(28));
-        gLp.setMargins(u(8), 0, 0, u(3));
+        gearTv.setBackground(round(th.gearBg, 10, th.accentBorder, 1));
+        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(u(64), u(46));
+        gLp.setMargins(u(10), 0, 0, u(2));
         spLine.addView(gearTv, gLp);
-        turnLeftTv = txt("◀", 21, th.lampOffTxt, true);
-        turnLeftTv.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams tlLp = new LinearLayout.LayoutParams(u(26), u(28));
-        tlLp.setMargins(u(7), 0, 0, u(3));
-        spLine.addView(turnLeftTv, tlLp);
-        turnRightTv = txt("▶", 21, th.lampOffTxt, true);
-        turnRightTv.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(u(26), u(28));
-        trLp.setMargins(u(2), 0, 0, u(3));
-        spLine.addView(turnRightTv, trLp);
         topRow.addView(spLine, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        rpmTv = txt("0 rpm", 27, th.txt, true);
+        rpmTv = txt("0 rpm", 25, th.txt, true);
         topRow.addView(rpmTv);
         info.addView(topRow);
 
         info.addView(vSpacer());
 
-        tempCool = txt("—", 36, th.txt, true);
-        tempOil = txt("—", 36, th.txt, true);
-        tempCvt = txt("—", 36, th.txt, true);
-        info.addView(tempRow("ОЖ", tempCool), marginBottom(u(10)));
-        info.addView(tempRow("МАСЛО ДВС", tempOil), marginBottom(u(10)));
+        LinearLayout ambBox = new LinearLayout(this);
+        ambBox.setOrientation(LinearLayout.HORIZONTAL);
+        ambBox.setGravity(Gravity.CENTER_VERTICAL);
+        ambBox.setPadding(u(14), u(3), u(14), u(3));
+        ambBox.setBackground(round(th.light ? 0xFFE3F0FF : 0x1A1E88E5, 10, th.light ? 0x661565C0 : 0x4D81D4FA, 1));
+        ambBox.addView(txt("СНАРУЖИ", 14, th.light ? 0xFF0277BD : 0xFF81D4FA, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        ambHomeVal = txt("—", 42, th.light ? 0xFF0277BD : 0xFF81D4FA, true);
+        ambBox.addView(ambHomeVal);
+        info.addView(ambBox, marginBottom(u(8)));
+
+        tempCool = txt("—", 31, th.txt, true);
+        tempOil = txt("—", 31, th.txt, true);
+        tempCvt = txt("—", 31, th.txt, true);
+        info.addView(tempRow("ОЖ", tempCool), marginBottom(u(8)));
+        info.addView(tempRow("МАСЛО ДВС", tempOil), marginBottom(u(8)));
         info.addView(tempRow("CVT", tempCvt));
 
         info.addView(vSpacer());
@@ -362,17 +366,31 @@ public final class MainActivity extends Activity {
         lampBrake.setIcon("parking_brake_parts", 0.755f);
         lampCruise = new LampView(this);
         lampCruise.setIcon("cruise_parts", 0.964f);
-        LinearLayout.LayoutParams lampLp = new LinearLayout.LayoutParams(0, u(70), 1f);
+        LinearLayout.LayoutParams lampLp = new LinearLayout.LayoutParams(0, u(60), 1f);
         lampLp.setMargins(0, 0, u(6), 0);
         lamps.addView(lampBelt, lampLp);
-        LinearLayout.LayoutParams lampLp2 = new LinearLayout.LayoutParams(0, u(70), 1f);
+        LinearLayout.LayoutParams lampLp2 = new LinearLayout.LayoutParams(0, u(60), 1f);
         lampLp2.setMargins(0, 0, u(6), 0);
         lamps.addView(lampBrake, lampLp2);
-        lamps.addView(lampCruise, new LinearLayout.LayoutParams(0, u(70), 1f));
+        lamps.addView(lampCruise, new LinearLayout.LayoutParams(0, u(60), 1f));
         info.addView(lamps);
 
+        FrameLayout stageWrap = new FrameLayout(this);
+        carInner.addView(stageWrap, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
         carStage = new CarStageView(this);
-        carInner.addView(carStage, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        stageWrap.addView(carStage, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        turnLeftTv = txt("◀", 40, th.lampOffTxt, true);
+        turnLeftTv.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams tlLp = new FrameLayout.LayoutParams(u(58), u(80), Gravity.START | Gravity.CENTER_VERTICAL);
+        tlLp.leftMargin = u(4);
+        stageWrap.addView(turnLeftTv, tlLp);
+
+        turnRightTv = txt("▶", 40, th.lampOffTxt, true);
+        turnRightTv.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams trLp = new FrameLayout.LayoutParams(u(58), u(80), Gravity.END | Gravity.CENTER_VERTICAL);
+        trLp.rightMargin = u(4);
+        stageWrap.addView(turnRightTv, trLp);
 
         doorBadge = txt("", 12, th.orange, true);
         doorBadge.setBackground(round(th.light ? 0xFFFFF3E0 : 0x24143D00, 8, th.orange, 1));
@@ -1106,6 +1124,24 @@ public final class MainActivity extends Activity {
         ovBox.addView(ovSeg);
         left.addView(ovBox, marginBottom(u(8)));
 
+        LinearLayout cruiseBox = compactBox();
+        cruiseBox.setOrientation(LinearLayout.HORIZONTAL);
+        cruiseBox.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout cruiseTxt = new LinearLayout(this);
+        cruiseTxt.setOrientation(LinearLayout.VERTICAL);
+        cruiseTxt.addView(txt("Круиз-контроль на Главной", 14.5f, th.txt, false));
+        cruiseTxt.addView(txt("Заданная скорость читается из ЭБУ ($10E3)", 11.5f, th.muted, false));
+        cruiseBox.addView(cruiseTxt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout cruiseSeg = segContainer();
+        boolean csMode = CanboxService.cruiseSpeedMode;
+        cruiseIconSeg = segBtn("Иконка", !csMode, v -> setCruiseSpeedMode(false));
+        cruiseSpeedSeg = segBtn("Скорость", csMode, v -> setCruiseSpeedMode(true));
+        cruiseSeg.addView(cruiseIconSeg, new LinearLayout.LayoutParams(u(70), u(30)));
+        cruiseSeg.addView(cruiseSpeedSeg, new LinearLayout.LayoutParams(u(78), u(30)));
+        cruiseBox.addView(cruiseSeg);
+        left.addView(cruiseBox, marginBottom(u(8)));
+
         LinearLayout diagBox = compactBox();
         diagBox.setOrientation(LinearLayout.VERTICAL);
         diagBox.addView(txt("Состояние оверлеев", 12.5f, th.accent, true));
@@ -1212,7 +1248,7 @@ public final class MainActivity extends Activity {
 
         LinearLayout about = compactBox();
         about.setOrientation(LinearLayout.VERTICAL);
-        about.addView(txt("SUBARU CANTOOL v2.3", 13, th.txt, true));
+        about.addView(txt("SUBARU CANTOOL v2.6", 13, th.txt, true));
         about.addView(txt("Forester SJ 2014 (дорестайл, FB20 + TR580) • OpenPort 2.0 + USB TPMS", 11.5f, th.muted, false), marginTop(u(2)));
         right.addView(about);
 
@@ -1239,6 +1275,16 @@ public final class MainActivity extends Activity {
         overlayOnSeg.setTextColor(en ? Color.WHITE : th.muted);
     }
 
+    private void setCruiseSpeedMode(boolean en) {
+        startService(new Intent(this, CanboxService.class)
+                .setAction(CanboxService.ACTION_SET_CRUISE_MODE)
+                .putExtra(CanboxService.EXTRA_ENABLED, en));
+        cruiseIconSeg.setBackground(round(!en ? th.accentBorder : Color.TRANSPARENT, 7, 0, 0));
+        cruiseIconSeg.setTextColor(!en ? Color.WHITE : th.muted);
+        cruiseSpeedSeg.setBackground(round(en ? th.accentBorder : Color.TRANSPARENT, 7, 0, 0));
+        cruiseSpeedSeg.setTextColor(en ? Color.WHITE : th.muted);
+    }
+
     private void refreshUi() {
         CarState s = CanboxService.STATE;
         boolean connected = CanboxService.running && (System.currentTimeMillis() - s.lastSeen[0x141] < 2500 || s.framesPerSec > 0);
@@ -1249,12 +1295,18 @@ public final class MainActivity extends Activity {
         }
         if (tpmsPill != null) {
             boolean tp = s.tpms.usbConnected;
-            boolean stale = tp && s.tpms.lastRxMs > 0 && (System.currentTimeMillis() - s.tpms.lastRxMs > 20000);
-            tpmsPill.setText((tp && !stale ? "● " : "○ ") + "TPMS • " + (stale ? "нет данных" : (s.tpms.chip.isEmpty() ? "нет" : s.tpms.chip)));
-            tpmsPill.setTextColor(stale ? th.amber : (tp ? th.txt : th.muted));
+            boolean waiting = tp && s.tpms.seenCount() == 0 && s.tpms.lastRxMs > 0
+                    && (System.currentTimeMillis() - s.tpms.lastRxMs > 60000);
+            String label = !tp ? (s.tpms.chip.isEmpty() ? "нет" : s.tpms.chip)
+                    : (waiting ? "ожидание датчиков" : (s.tpms.chip.isEmpty() ? "USB" : s.tpms.chip));
+            tpmsPill.setText((tp ? "● " : "○ ") + "TPMS • " + label);
+            tpmsPill.setTextColor(!tp ? th.muted : (waiting ? th.amber : th.txt));
         }
         if (ambPill != null) {
             ambPill.setText("СНАРУЖИ " + (s.ambientValid ? String.format(Locale.US, "%.1f°", s.ambientExactC) : "—"));
+        }
+        if (ambHomeVal != null) {
+            ambHomeVal.setText(s.ambientValid ? String.format(Locale.US, "%.1f°", s.ambientExactC) : "—");
         }
 
         if (tab == TAB_HOME) {
@@ -1290,7 +1342,11 @@ public final class MainActivity extends Activity {
             lampBrake.setState(s.parkBrake == 1 ? LampView.RED : LampView.OFF,
                     s.parkBrake == 1 ? "РУЧНИК\nВКЛЮЧЁН" : "РУЧНИК\nВЫКЛЮЧЕН");
             int cState = s.cruiseActive == 1 ? LampView.GREEN : (s.cruiseOn == 1 ? LampView.AMBER : LampView.OFF);
-            lampCruise.setState(cState, s.cruiseActive == 1 ? "КРУИЗ\nАКТИВЕН" : (s.cruiseOn == 1 ? "КРУИЗ ВКЛ\nЖДЁТ SET" : "КРУИЗ\nВЫКЛЮЧЕН"));
+            lampCruise.setValueText(CanboxService.cruiseSpeedMode
+                    ? (s.cruiseSetSpeed > 0 ? String.valueOf(s.cruiseSetSpeed) : "—") : null, "км/ч");
+            lampCruise.setState(cState, CanboxService.cruiseSpeedMode
+                    ? (s.cruiseActive == 1 ? "КРУИЗ АКТИВЕН" : (s.cruiseOn == 1 ? "КРУИЗ ВКЛ" : "КРУИЗ ВЫКЛ"))
+                    : (s.cruiseActive == 1 ? "КРУИЗ\nАКТИВЕН" : (s.cruiseOn == 1 ? "КРУИЗ ВКЛ\nЖДЁТ SET" : "КРУИЗ\nВЫКЛЮЧЕН")));
 
             carStage.setCarData(s.nearLights == 1, s.parkLights == 1, s.doorsMask);
             carStage.setTpms(s.tpms);
@@ -1561,9 +1617,9 @@ public final class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams lpL = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lpL.setMargins(0, 0, u(6), u(8));
+        lpL.setMargins(0, 0, u(6), u(6));
         LinearLayout.LayoutParams lpR = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lpR.setMargins(u(6), 0, 0, u(8));
+        lpR.setMargins(u(6), 0, 0, u(6));
         row.addView(left, lpL);
         row.addView(right, lpR);
         grid.addView(row);
@@ -1579,9 +1635,9 @@ public final class MainActivity extends Activity {
         LinearLayout b = new LinearLayout(this);
         b.setOrientation(LinearLayout.HORIZONTAL);
         b.setGravity(Gravity.CENTER_VERTICAL);
-        b.setPadding(u(14), u(8), u(14), u(8));
+        b.setPadding(u(14), u(6), u(14), u(6));
         b.setBackground(round(th.box, 10, th.boxBorder, 1));
-        b.addView(txt(k, 16, th.muted, true), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        b.addView(txt(k, 15.5f, th.muted, true), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         b.addView(val);
         return b;
     }
@@ -1590,7 +1646,7 @@ public final class MainActivity extends Activity {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.HORIZONTAL);
         c.setGravity(Gravity.CENTER_VERTICAL);
-        c.setPadding(u(12), u(8), u(12), u(8));
+        c.setPadding(u(12), u(6), u(12), u(6));
         c.setBackground(round(th.box, 9, th.boxBorder, 1));
         c.addView(txt(k, 15, th.muted, false), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         c.addView(val);
@@ -1600,7 +1656,7 @@ public final class MainActivity extends Activity {
     private View pedalChip(String label, TextView val, boolean isBrake) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setPadding(u(12), u(7), u(12), u(8));
+        c.setPadding(u(12), u(5), u(12), u(6));
         c.setBackground(round(th.box, 9, th.boxBorder, 1));
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -1686,10 +1742,10 @@ public final class MainActivity extends Activity {
         if (active) {
             int col = th.light ? 0xFF1B8A4A : 0xFF69F0AE;
             tv.setTextColor(blinkOn ? col : (th.light ? 0x551B8A4A : 0x5569F0AE));
-            tv.setBackground(round(blinkOn ? 0x3369F0AE : 0x1169F0AE, 6, 0, 0));
+            tv.setBackground(round(blinkOn ? 0x3369F0AE : 0x1169F0AE, 12, blinkOn ? 0x8869F0AE : 0x3369F0AE, 1.5f));
         } else {
             tv.setTextColor(th.lampOffTxt);
-            tv.setBackground(null);
+            tv.setBackground(round(th.light ? 0x0A182230 : 0x0DFFFFFF, 12, 0, 0));
         }
     }
 

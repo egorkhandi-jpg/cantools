@@ -56,6 +56,7 @@ public final class CarState {
     public volatile boolean cvtTempValid = false;
     public volatile int cruiseOn = -1;
     public volatile int cruiseActive = -1;
+    public volatile int cruiseSetSpeed = -1;
     public volatile int doorsMask = 0;
     public volatile int illumPct = 0;
     public volatile int gasPedalPct = -1;
@@ -224,13 +225,22 @@ public final class CarState {
             }
             case 0x148: {
                 if (len >= 7) {
-                    int g = d[6] & 0xFF;
+                    int b6 = d[6] & 0xFF;
+                    int actual = b6 & 0x0F;
+                    int selected = (b6 >> 4) & 0x0F;
+                    boolean manual = (((d[0] >> 4) & 0x0F) != 0)
+                            || (len >= 8 && (d[7] & 0x30) != 0);
                     String newGear;
-                    if (g == 0xFF) newGear = "P";
-                    else if (g == 0xEE) newGear = "R";
-                    else if (g == 0x00) newGear = "N";
-                    else if (g == 0x11) newGear = (len >= 8 && (d[7] & 0x0F) == 0x01) ? "D" : "M";
-                    else newGear = String.format(Locale.US, "?(%02X)", g);
+                    if (actual == 0x0F || selected == 0x0F) newGear = "P";
+                    else if (actual == 0x0E || selected == 0x0E) newGear = "R";
+                    else if (actual == 0 && selected == 0) newGear = "N";
+                    else if (actual == 7 || selected == 7) newGear = "M+";
+                    else if (actual == 8 || selected == 8) newGear = "M-";
+                    else {
+                        int g = (selected >= 1 && selected <= 6) ? selected : actual;
+                        if (g >= 1 && g <= 6) newGear = (manual ? "M" : "D") + g;
+                        else newGear = String.format(Locale.US, "?(%02X)", b6);
+                    }
                     if (!newGear.equals(gear) && newGear.startsWith("?")) {
                         logEvent("0x148 неизвестный код селектора: " + hex(d, len));
                     }

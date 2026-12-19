@@ -19,6 +19,8 @@ public final class LampView extends View {
     private float iconRatio = 0.95f;
     private int state = OFF;
     private String caption = "";
+    private String valueText = null;
+    private String valueUnit = "";
 
     public LampView(Context ctx) {
         super(ctx);
@@ -34,6 +36,12 @@ public final class LampView extends View {
     public void setIcon(String key, float ratio) {
         this.iconKey = key;
         this.iconRatio = ratio;
+        invalidate();
+    }
+
+    public void setValueText(String value, String unit) {
+        this.valueText = value;
+        this.valueUnit = unit == null ? "" : unit;
         invalidate();
     }
 
@@ -94,16 +102,27 @@ public final class LampView extends View {
         canvas.drawRoundRect(rect, 9 * u, 9 * u, p);
         p.setStyle(Paint.Style.FILL);
 
-        float iconSize = Math.min(w * 0.36f, h * 0.40f);
-        CarDraw.drawIcon(canvas, iconKey, w / 2f, h * 0.27f, iconSize, iconRatio, fg, state != OFF ? 4 * u : 0);
-
         float ts = Math.min(w / 104.0f, h / 68.0f);
+        if (valueText != null) {
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setFakeBoldText(true);
+            p.setColor(fg);
+            p.setTextSize(Math.min(w * 0.25f, h * 0.35f));
+            canvas.drawText(valueText, w / 2f, h * 0.36f, p);
+            p.setFakeBoldText(false);
+            p.setTextSize(10.5f * ts);
+            canvas.drawText(valueUnit, w / 2f, h * 0.55f, p);
+        } else {
+            float iconSize = Math.min(w * 0.24f, h * 0.27f);
+            CarDraw.drawIcon(canvas, iconKey, w / 2f, h * 0.26f, iconSize, iconRatio, fg, state != OFF ? 3 * u : 0);
+        }
+
         p.setColor(capCol);
         p.setFakeBoldText(state != OFF);
-        p.setTextSize(9.5f * ts);
+        p.setTextSize(10f * ts);
         p.setTextAlign(Paint.Align.CENTER);
         String[] lines = caption.split("\n");
-        float startY = h * 0.65f;
+        float startY = h * (valueText != null ? 0.78f : 0.60f);
         for (int i = 0; i < lines.length; i++) {
             canvas.drawText(lines[i], w / 2f, startY + i * 11.5f * ts, p);
         }

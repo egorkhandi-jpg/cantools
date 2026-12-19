@@ -59,7 +59,7 @@ public final class V11Test {
             check(p.badChecksum == 0, "chunk=" + chunk + " badChecksum=" + p.badChecksum);
             check(st.handshaken, "chunk=" + chunk + " handshake");
             check(st.seenCount() == 4, "chunk=" + chunk + " seen=4");
-            check(st.wheels[4].seen, "chunk=" + chunk + " spare");
+            check(!st.detailText().contains("Зап:"), "chunk=" + chunk + " no spare row in 4-sensor kit");
             check(st.packetsTotal == 6, "chunk=" + chunk + " packets=" + st.packetsTotal);
             check(st.wheels[0].kpa == 230 && Math.abs(st.wheels[0].bar() - 2.30) < 1e-9, "FL 2.30 bar");
             check(st.wheels[0].tempC == 24 && st.wheels[0].rawBat == 30, "FL temp/bat");

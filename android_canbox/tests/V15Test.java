@@ -48,8 +48,10 @@ public final class V15Test {
 
         TpmsProtocol.State ts = new TpmsProtocol.State();
         ts.onFrame(TpmsProtocol.buildWheelPacket(0, 67, 24, 0, 30, 1));
-        ts.wheels[0].lastSeenMs = System.currentTimeMillis() - 35_000L;
-        check(ts.wheels[0].isStale(System.currentTimeMillis()), "wheel stale after 30s");
+        ts.wheels[0].lastSeenMs = System.currentTimeMillis() - 60_000L;
+        check(!ts.wheels[0].isStale(System.currentTimeMillis()), "wheel not stale after 60s (parked sensors)");
+        ts.wheels[0].lastSeenMs = System.currentTimeMillis() - (TpmsProtocol.STALE_MS + 5_000L);
+        check(ts.wheels[0].isStale(System.currentTimeMillis()), "wheel stale after 180s");
         check(!ts.hasAlarm(), "stale wheel does not latch red alarm");
         check("НЕТ СВЯЗИ".equals(ts.wheels[0].alarmText(System.currentTimeMillis())), "stale text");
 

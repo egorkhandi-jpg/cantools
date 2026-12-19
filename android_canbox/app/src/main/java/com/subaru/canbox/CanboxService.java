@@ -44,6 +44,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     public static final String ACTION_SET_OVERLAY_ENABLED = "com.subaru.canbox.SET_OVERLAY_ENABLED";
     public static final String ACTION_SET_ODOMETER = "com.subaru.canbox.SET_ODOMETER";
     public static final String ACTION_SET_TO_WARN = "com.subaru.canbox.SET_TO_WARN";
+    public static final String ACTION_SET_CRUISE_MODE = "com.subaru.canbox.SET_CRUISE_MODE";
     public static final String ACTION_CALIBRATE_REVERSE = "com.subaru.canbox.CALIBRATE_REVERSE";
     public static final String ACTION_DIAG_POLL = "com.subaru.canbox.DIAG_POLL";
     public static final String ACTION_DIAG_READ_DTCS = "com.subaru.canbox.DIAG_READ_DTCS";
@@ -79,6 +80,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     public static volatile boolean climatePopupEnabled = true;
     public static volatile boolean doorPopupEnabled = true;
     public static volatile boolean tpmsPopupEnabled = true;
+    public static volatile boolean cruiseSpeedMode = true;
     public static volatile boolean testingReverse = false;
     private static volatile float testWheelDeg = 0f;
     private static volatile boolean testingDoors = false;
@@ -235,11 +237,13 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
                 checkMaintenance(now);
             }
             DIAG.setLightsPolling((mainTabLights || overlayRequested) && !inReverse && !gearR);
+            DIAG.setCruisePolling(mainTabLights && cruiseSpeedMode && !inReverse && !gearR);
             DIAG.tick(now, running && canFresh && !inReverse && !gearR);
             STATE.turnLeft = DIAG.biuLights[0];
             STATE.turnRight = DIAG.biuLights[1];
             STATE.hazard = DIAG.biuLights[2];
             STATE.brakeSwitch = DIAG.biuLights[3];
+            STATE.cruiseSetSpeed = DIAG.cruiseSetSpeed;
     }
 
     private final BroadcastReceiver usbReceiver = new BroadcastReceiver() {
@@ -289,6 +293,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         climatePopupEnabled = prefs.getBoolean("ui_climate_popup", true);
         doorPopupEnabled = prefs.getBoolean("ui_door_popup", true);
         tpmsPopupEnabled = prefs.getBoolean("ui_tpms_popup", true);
+        cruiseSpeedMode = prefs.getBoolean("ui_cruise_speed", true);
         overlayRequested = prefs.getBoolean("overlay_enabled", false);
         toWarnKm = prefs.getInt("to_warn_km", 500);
         STATE.totalOdometerKm = prefs.getFloat("odometer_base_km", 0f) + prefs.getFloat("odometer_acc_km", 0f);
@@ -353,6 +358,12 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
             overlayRequested = intent.getBooleanExtra(EXTRA_ENABLED, false);
             prefs.edit().putBoolean("overlay_enabled", overlayRequested).apply();
             syncOverlay();
+            notifyStateChanged();
+            return START_STICKY;
+        }
+        if (ACTION_SET_CRUISE_MODE.equals(act)) {
+            cruiseSpeedMode = intent.getBooleanExtra(EXTRA_ENABLED, true);
+            prefs.edit().putBoolean("ui_cruise_speed", cruiseSpeedMode).apply();
             notifyStateChanged();
             return START_STICKY;
         }
@@ -1192,14 +1203,24 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         STATE.logEvent(msg);
     }
 
+    @Override public boolean isVehicleActive() {
+        return STATE.rpm > 300 || STATE.speedKmh > 3.0f;
+    }
+
+    private boolean loggedSpareFrame = false;
+
     @Override public void onTpmsFrame(byte[] frame) {
+        if (!loggedSpareFrame && frame != null && frame.length == 10 && (frame[3] & 0xFF) == TpmsProtocol.ID_SPARE) {
+            loggedSpareFrame = true;
+            STATE.logEvent("TPMS: служебный кадр ID=0x05 (без датчика запаски): " + CarState.hex(frame, frame.length));
+        }
         int prevSeen = STATE.tpms.seenCount();
         boolean prevHs = STATE.tpms.handshaken;
         boolean prevAlarm = STATE.tpms.hasAlarm();
         boolean ok = STATE.tpms.onFrame(frame);
         if (!ok) return;
         if (!prevHs && STATE.tpms.handshaken) STATE.logEvent("TPMS handshake OK");
-        if (prevSeen == 0 && STATE.tpms.seenCount() > 0) {
+        if (STATE.tpms.seenCount() > prevSeen) {
             STATE.logEvent("TPMS: получены данные колёс (" + STATE.tpms.seenCount() + "/4)");
         }
         if (!prevAlarm && STATE.tpms.hasAlarm()) {

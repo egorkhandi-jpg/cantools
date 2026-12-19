@@ -251,7 +251,8 @@ public final class V21Test {
         tpms.handshaken = true;
         check(tpms.seenCount() == 1 && tpms.wheels[0].kpa == 230, "soft re-handshake preserves wheel readings");
         check(!tpms.wheels[0].isAlarm(tpms.wheels[0].lastSeenMs + 20000), "fresh wheel has no alarm");
-        check(tpms.wheels[0].isStale(tpms.wheels[0].lastSeenMs + 31000), "wheel marked stale after 30s");
+        check(!tpms.wheels[0].isStale(tpms.wheels[0].lastSeenMs + 60000), "wheel not stale after 60s");
+        check(tpms.wheels[0].isStale(tpms.wheels[0].lastSeenMs + TpmsProtocol.STALE_MS + 1000), "wheel marked stale after 180s");
 
         check(!logs.isEmpty(), "diagnostic log sink received TCM events");
 

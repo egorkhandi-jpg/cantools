@@ -11,6 +11,7 @@ public final class TpmsClient {
     public interface Listener {
         void onTpmsFrame(byte[] frame);
         void onTpmsLog(String msg);
+        default boolean isVehicleActive() { return false; }
     }
 
     private static final int TYPE_CH340 = 1;
@@ -28,6 +29,8 @@ public final class TpmsClient {
     private UsbEndpoint epIn;
     private UsbEndpoint epOut;
     private volatile boolean running = false;
+    private volatile boolean writeFailed = false;
+    private String devName;
     private int chipType = 0;
     private final byte[] rawBuf = new byte[1024];
     private final byte[] payloadBuf = new byte[1024];
@@ -63,6 +66,8 @@ public final class TpmsClient {
     public void open(UsbDevice dev) throws Exception {
         close();
         chipType = chipTypeOf(dev);
+        devName = dev.getDeviceName();
+        writeFailed = false;
         conn = usbManager.openDevice(dev);
         if (conn == null) throw new Exception("Не удалось открыть TPMS USB");
 
@@ -185,39 +190,48 @@ public final class TpmsClient {
         while (running && conn == c) {
             long now = System.currentTimeMillis();
             if (!state.handshaken) {
-                long interval = (now - hsStart > 60000) ? 3000 : 1000;
+                long interval = (now - hsStart > 60000) ? 10000 : 1500;
                 if (now - lastHs >= interval) {
                     lastHs = now;
                     write(TpmsProtocol.handshakePacket(seed));
                     lastKeepalive = now;
                 }
-            } else if (now - lastKeepalive >= 10000) {
+            } else if (now - lastRx > 90000 && now - lastHs >= 30000) {
+                lastHs = now;
+                write(TpmsProtocol.handshakePacket(seed));
+                lastKeepalive = now;
+            } else if (now - lastKeepalive >= 60000) {
                 lastKeepalive = now;
                 write(TpmsProtocol.ackPacket());
             }
 
-            if (now - lastRx > 90000) {
-                if (state.handshaken) {
-                    state.handshaken = false;
-                    hsStart = now;
-                }
-                if (!silenceLogged) {
-                    silenceLogged = true;
-                    listener.onTpmsLog("TPMS: нет пакетов >90 с — повторный handshake (USB не переподключается)");
-                }
+            if (now - lastRx > 120000 && !silenceLogged) {
+                silenceLogged = true;
+                listener.onTpmsLog("TPMS: нет пакетов >120 с (датчики в покое) — пассивное ожидание, USB не переподключается");
             }
-            if (!state.handshaken && now - hsStart > 120000 && now - lastRx > 120000) {
-                throw new Exception("TPMS приёмник не отвечает на handshake >120 с");
+
+            if (writeFailed || (devName != null && !usbManager.getDeviceList().containsKey(devName))) {
+                throw new Exception("TPMS USB отключён");
+            }
+            long silentMs = now - lastRx;
+            long stallLimit = listener.isVehicleActive() ? 60000 : 300000;
+            if (silentMs > stallLimit) {
+                throw new Exception("TPMS: нет пакетов >" + (stallLimit / 1000) + " с — переподключение приёмника");
             }
 
             int n;
+            long t0 = System.currentTimeMillis();
             try {
-                n = c.bulkTransfer(inEp, rawBuf, rawBuf.length, 1000);
+                n = c.bulkTransfer(inEp, rawBuf, rawBuf.length, 3000);
             } catch (Exception e) {
                 if (!running || conn != c) break;
                 throw e;
             }
             if (!running || conn != c) break;
+            if (n < 0 && (System.currentTimeMillis() - t0 < 2500
+                    || (devName != null && !usbManager.getDeviceList().containsKey(devName)))) {
+                throw new Exception("TPMS USB отключён");
+            }
             if (n <= 0) continue;
             lastRx = System.currentTimeMillis();
             silenceLogged = false;
@@ -247,7 +261,7 @@ public final class TpmsClient {
             UsbEndpoint out = epOut;
             if (c == null || out == null) return;
             try {
-                c.bulkTransfer(out, data, data.length, 500);
+                if (c.bulkTransfer(out, data, data.length, 500) < 0) writeFailed = true;
             } catch (Exception ignored) {}
         }
     }
