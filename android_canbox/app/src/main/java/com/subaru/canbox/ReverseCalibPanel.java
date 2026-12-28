@@ -175,10 +175,9 @@ public final class ReverseCalibPanel extends ScrollView {
         b.setTextSize(12);
         b.setTextColor(Color.WHITE);
         b.setAllCaps(false);
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(color);
-        g.setCornerRadius(dp(8));
-        b.setBackground(g);
+        b.setBackground(VolumetricButton.create(color, 0, dp(8), dp(3)));
+        b.setPadding(b.getPaddingLeft(), b.getPaddingTop(), b.getPaddingRight(),
+                b.getPaddingBottom() + dp(3));
         return b;
     }
 

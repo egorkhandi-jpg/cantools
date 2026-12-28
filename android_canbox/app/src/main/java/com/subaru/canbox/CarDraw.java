@@ -18,6 +18,7 @@ public final class CarDraw {
 
     private static final Matrix TMP_MATRIX = new Matrix();
     private static final Path TMP_PATH = new Path();
+    private static final Paint TMP_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private static final float[] FLUID_STOPS = {-20.0f, 0.0f, 60.0f, 98.0f, 100.0f, 108.0f, 110.0f};
     private static final int[] FLUID_COLORS = {
@@ -87,7 +88,9 @@ public final class CarDraw {
         TMP_PATH.reset();
         TMP_PATH.addPath(src, TMP_MATRIX);
 
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        Paint p = TMP_PAINT;
+        p.reset();
+        p.setAntiAlias(true);
         p.setStyle(Paint.Style.FILL);
         p.setColor(color);
         if (glowPx > 0) p.setShadowLayer(glowPx, 0, 0, color);

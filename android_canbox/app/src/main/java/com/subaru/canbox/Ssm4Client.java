@@ -108,6 +108,8 @@ public final class Ssm4Client {
     private static final long TCM_SESSION_TTL_MS = 15000;
     private static final long TCM_KEEPALIVE_MS = 1500;
     private static final long TCM_UNLOCK_RETRY_MS = 4000;
+    private static final int TCM_UNLOCK_MAX_FAILS = 3;
+    private static final long TCM_UNLOCK_GIVEUP_MS = 60000;
     private static final long LIGHT_TIMEOUT_MS = 350;
     private static final long LIGHT_BACKOFF_MS = 2500;
 
@@ -149,6 +151,7 @@ public final class Ssm4Client {
     private long lastTcmTxAt = 0;
     private long tcmUnlockCooldownUntil = 0;
     private boolean tcmSessionActive = false;
+    private int tcmUnlockFails = 0;
     private int secDelayRetries = 0;
     private long lastNowMs = 0;
     private final long[] lightBackoffUntil = new long[LIGHT_DIDS.length];
@@ -552,6 +555,7 @@ public final class Ssm4Client {
                         if (p.txId == 0x7E1 && !p.isFixedPid()) {
                             tcmUnlockedAt = nowMs;
                             tcmSessionActive = true;
+                            tcmUnlockFails = 0;
                         }
                     }
                     status = "SSM4 опрос активен";
@@ -596,6 +600,7 @@ public final class Ssm4Client {
                         tcmUnlockedAt = nowMs;
                         tcmSessionActive = true;
                         tcmUnlockCooldownUntil = 0;
+                        tcmUnlockFails = 0;
                         secDelayRetries = 0;
                         log("TCM: сессия уже разблокирована (нулевой seed)");
                         resumeAfterUnlock(done, nowMs);
@@ -629,6 +634,7 @@ public final class Ssm4Client {
                     tcmUnlockedAt = nowMs;
                     tcmSessionActive = true;
                     tcmUnlockCooldownUntil = 0;
+                    tcmUnlockFails = 0;
                     secDelayRetries = 0;
                     log("TCM: разблокирован (Security $03)");
                     resumeAfterUnlock(done, nowMs);
@@ -743,6 +749,24 @@ public final class Ssm4Client {
         tcmUnlockedAt = 0;
         tcmSessionActive = false;
         secDelayRetries = 0;
+        tcmUnlockFails++;
+        if (tcmUnlockFails >= TCM_UNLOCK_MAX_FAILS) {
+            // кап попыток: иначе tick() вечно гоняет Method→Version→Seed→Key
+            // и статус крутится «Разблокировка TCM…» без терминального состояния
+            tcmUnlockFails = 0;
+            tcmUnlockCooldownUntil = nowMs + TCM_UNLOCK_GIVEUP_MS;
+            for (Param p : PARAMS) {
+                if (p.txId == 0x7E1 && !p.isFixedPid() && p.updatedAt == 0) {
+                    p.unsupportedMask = (1 << p.dids.length) - 1;
+                    p.value = "—";
+                    p.error = "TCM: доступ не получен";
+                }
+            }
+            status = "TCM: разблокировка не удалась — пауза 60 с";
+            log("TCM: " + TCM_UNLOCK_MAX_FAILS + " неудачные разблокировки — опрос CVT приостановлен на 60 с");
+            nextPollAt = nowMs + 200;
+            return;
+        }
         tcmUnlockCooldownUntil = nowMs + TCM_UNLOCK_RETRY_MS;
         for (Param p : PARAMS) {
             if (p.txId == 0x7E1 && !p.isFixedPid() && p.updatedAt == 0) p.error = why;
@@ -816,7 +840,8 @@ public final class Ssm4Client {
             }
             if (j.param != null) {
                 Param p = j.param;
-                String err = String.format(Locale.US, "NRC %02X", nrc);
+                String err = nrc == 0x22 ? "недоступно (условия)"
+                        : String.format(Locale.US, "NRC %02X", nrc);
                 if (p.txId == 0x7E1 && !p.isFixedPid()
                         && (nrc == 0x12 || nrc == 0x31 || nrc == 0x33 || nrc == 0x7F || nrc == 0x11)) {
                     if (tcmSessionActive && !p.relockTried) {

@@ -106,6 +106,7 @@ public final class TpmsClient {
         parser.reset();
         state.usbConnected = true;
         state.handshaken = false;
+        state.resetWheels();
         state.chip = chipName(dev);
         state.status = "TPMS: " + state.chip + " 19200 бод";
         drainInput(120);
@@ -214,7 +215,7 @@ public final class TpmsClient {
                 throw new Exception("TPMS USB отключён");
             }
             long silentMs = now - lastRx;
-            long stallLimit = listener.isVehicleActive() ? 60000 : 300000;
+            long stallLimit = listener.isVehicleActive() ? 180000 : 600000;
             if (silentMs > stallLimit) {
                 throw new Exception("TPMS: нет пакетов >" + (stallLimit / 1000) + " с — переподключение приёмника");
             }
@@ -262,7 +263,9 @@ public final class TpmsClient {
             if (c == null || out == null) return;
             try {
                 if (c.bulkTransfer(out, data, data.length, 500) < 0) writeFailed = true;
-            } catch (Exception ignored) {}
+            } catch (Throwable t) {
+                writeFailed = true;
+            }
         }
     }
 
@@ -270,6 +273,7 @@ public final class TpmsClient {
         running = false;
         state.usbConnected = false;
         state.handshaken = false;
+        state.resetWheels();
         synchronized (writeLock) {
             UsbDeviceConnection c = conn;
             conn = null;

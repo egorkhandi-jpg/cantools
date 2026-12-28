@@ -28,6 +28,9 @@ public final class ClimatePopupView extends View {
     private boolean recirc = false;
     private boolean acRear = false;
     private UiTheme theme;
+    private Shader bgShader;
+    private float bgShaderW = -1, bgShaderH = -1;
+    private boolean bgShaderLight;
 
     public ClimatePopupView(Context ctx) {
         super(ctx);
@@ -64,13 +67,18 @@ public final class ClimatePopupView extends View {
         super.onDraw(canvas);
         float w = getWidth();
         float h = getHeight();
-        UiTheme th = UiTheme.get(getContext());
-        this.theme = th;
+        UiTheme th = theme != null ? theme : UiTheme.get(getContext());
         float k = w / 768.0f;
         float pad = 20 * k;
 
         rect.set(1, 1, w - 1, h - 1);
-        p.setShader(new LinearGradient(0, 0, w, h, th.overlayBgTop, th.overlayBgBottom, Shader.TileMode.CLAMP));
+        if (bgShader == null || bgShaderW != w || bgShaderH != h || bgShaderLight != th.light) {
+            bgShader = new LinearGradient(0, 0, w, h, th.overlayBgTop, th.overlayBgBottom, Shader.TileMode.CLAMP);
+            bgShaderW = w;
+            bgShaderH = h;
+            bgShaderLight = th.light;
+        }
+        p.setShader(bgShader);
         canvas.drawRoundRect(rect, 24 * k, 24 * k, p);
         p.setShader(null);
         p.setStyle(Paint.Style.STROKE);
@@ -134,13 +142,124 @@ public final class ClimatePopupView extends View {
         p.setTextAlign(Paint.Align.LEFT);
 
         float bx = w - pad - 8 * k;
-        if (acRear) {
-            bx -= drawMeasuredBadge(canvas, bx, fanY + 13 * k, "ЗАДНЕЕ СТЕКЛО", 0xFFB388FF, k) + 6 * k;
+        float iconS = 44 * k;
+        float iconY = fanY + 3 * k;
+        bx -= drawIconBadge(canvas, bx, iconY, iconS, ClimatePopupStyle.KIND_REAR, acRear, k) + 8 * k;
+        bx -= drawIconBadge(canvas, bx, iconY, iconS, ClimatePopupStyle.KIND_RECIRC, recirc, k) + 8 * k;
+        drawIconBadge(canvas, bx, iconY, iconS, ClimatePopupStyle.KIND_AC, acOn, k);
+    }
+
+    private float drawIconBadge(Canvas c, float rightX, float y, float s, int kind, boolean on, float k) {
+        int fg = ClimatePopupStyle.color(kind, theme.light, on, theme.muted);
+        rect.set(rightX - s, y, rightX, y + s);
+        p.setColor(ClimatePopupStyle.badgeBg(fg, on));
+        c.drawRoundRect(rect, 10 * k, 10 * k, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.2f * k);
+        p.setColor(ClimatePopupStyle.badgeStroke(fg, on));
+        c.drawRoundRect(rect, 10 * k, 10 * k, p);
+        p.setStyle(Paint.Style.FILL);
+
+        c.save();
+        c.translate(rightX - s, y);
+        float u = s / 24f;
+        c.scale(u, u);
+        p.setColor(fg);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        if (kind == ClimatePopupStyle.KIND_AC) drawSnowflake(c);
+        else if (kind == ClimatePopupStyle.KIND_RECIRC) drawRecircIcon(c);
+        else drawRearDefrostIcon(c);
+        c.restore();
+        p.setStyle(Paint.Style.FILL);
+        return s;
+    }
+
+    private void drawSnowflake(Canvas c) {
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.9f);
+        path.reset();
+        for (int i = 0; i < 6; i++) {
+            double a = Math.PI / 3 * i - Math.PI / 2;
+            float dx = (float) Math.cos(a), dy = (float) Math.sin(a);
+            path.moveTo(12, 12);
+            path.lineTo(12 + dx * 9.5f, 12 + dy * 9.5f);
+            float bx = 12 + dx * 6.2f, by = 12 + dy * 6.2f;
+            for (int sgn = -1; sgn <= 1; sgn += 2) {
+                double ba = a + sgn * Math.PI / 4.5;
+                path.moveTo(bx, by);
+                path.lineTo(bx + (float) Math.cos(ba) * 3.2f, by + (float) Math.sin(ba) * 3.2f);
+            }
         }
-        bx -= drawMeasuredBadge(canvas, bx, fanY + 13 * k, recirc ? "РЕЦИРК" : "ПРИТОК",
-                recirc ? 0xFF40C4FF : th.muted, k) + 6 * k;
-        drawMeasuredBadge(canvas, bx, fanY + 13 * k, acOn ? "A/C ВКЛ" : "A/C ВЫКЛ",
-                acOn ? th.green : th.muted, k);
+        c.drawPath(path, p);
+        p.setStyle(Paint.Style.FILL);
+    }
+
+    private void drawRecircIcon(Canvas c) {
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.7f);
+        path.reset();
+        path.moveTo(2.6f, 16.6f);
+        path.lineTo(2.6f, 12.8f);
+        path.cubicTo(2.6f, 11.6f, 3.2f, 11.0f, 4.3f, 10.7f);
+        path.lineTo(6.6f, 10.1f);
+        path.lineTo(9.0f, 6.9f);
+        path.cubicTo(9.5f, 6.2f, 10.2f, 5.9f, 11.0f, 5.9f);
+        path.lineTo(13.6f, 5.9f);
+        path.cubicTo(14.4f, 5.9f, 15.1f, 6.2f, 15.6f, 6.9f);
+        path.lineTo(17.9f, 10.1f);
+        path.lineTo(20.2f, 10.8f);
+        path.cubicTo(21.2f, 11.1f, 21.7f, 11.7f, 21.7f, 12.8f);
+        path.lineTo(21.7f, 16.6f);
+        path.moveTo(2.6f, 16.6f);
+        path.lineTo(4.6f, 16.6f);
+        path.moveTo(9.4f, 16.6f);
+        path.lineTo(14.6f, 16.6f);
+        path.moveTo(19.4f, 16.6f);
+        path.lineTo(21.7f, 16.6f);
+        c.drawPath(path, p);
+        path.reset();
+        path.addCircle(7.0f, 16.6f, 2.2f, Path.Direction.CW);
+        path.addCircle(17.0f, 16.6f, 2.2f, Path.Direction.CW);
+        c.drawPath(path, p);
+
+        p.setStrokeWidth(1.6f);
+        path.reset();
+        path.moveTo(15.2f, 9.6f);
+        path.lineTo(11.0f, 9.6f);
+        path.cubicTo(9.6f, 9.6f, 9.6f, 12.6f, 11.0f, 12.6f);
+        path.lineTo(13.6f, 12.6f);
+        c.drawPath(path, p);
+        p.setStyle(Paint.Style.FILL);
+        path.reset();
+        path.moveTo(15.9f, 12.6f);
+        path.lineTo(13.3f, 11.2f);
+        path.lineTo(13.3f, 14.0f);
+        path.close();
+        c.drawPath(path, p);
+    }
+
+    private void drawRearDefrostIcon(Canvas c) {
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.8f);
+        rect.set(3.0f, 4.6f, 21.0f, 20.0f);
+        c.drawRoundRect(rect, 3.2f, 3.2f, p);
+        p.setStrokeWidth(1.6f);
+        for (float x : new float[]{7.4f, 12.0f, 16.6f}) {
+            path.reset();
+            path.moveTo(x, 17.6f);
+            path.cubicTo(x - 1.5f, 15.6f, x + 1.5f, 13.6f, x, 11.6f);
+            c.drawPath(path, p);
+            p.setStyle(Paint.Style.FILL);
+            path.reset();
+            path.moveTo(x, 8.4f);
+            path.lineTo(x - 1.6f, 11.4f);
+            path.lineTo(x + 1.6f, 11.4f);
+            path.close();
+            c.drawPath(path, p);
+            p.setStyle(Paint.Style.STROKE);
+        }
+        p.setStyle(Paint.Style.FILL);
     }
 
     private void drawBadge(Canvas c, float x, float y, float bw, float bh, int fg, int bg, int stroke, String txt, float k) {
@@ -159,17 +278,6 @@ public final class ClimatePopupView extends View {
         c.drawText(txt, x + bw / 2f, y + bh / 2f - (fm.ascent + fm.descent) / 2f, p);
         p.setTextAlign(Paint.Align.LEFT);
         p.setFakeBoldText(false);
-    }
-
-    private float drawMeasuredBadge(Canvas c, float rightX, float y, String txt, int col, float k) {
-        p.setTextSize(11.5f * k);
-        p.setFakeBoldText(true);
-        float bw = p.measureText(txt) + 18 * k;
-        float bh = 24 * k;
-        int rgb = col & 0x00FFFFFF;
-        drawBadge(c, rightX - bw, y, bw, bh, col, rgb | 0x1A000000, rgb | 0x59000000, txt, k);
-        p.setFakeBoldText(false);
-        return bw;
     }
 
     private void drawZoneTemp(Canvas c, String t, float cx, float cy, String caption, float maxW, float k) {

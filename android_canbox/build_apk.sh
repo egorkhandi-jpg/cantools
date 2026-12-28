@@ -27,7 +27,9 @@ echo "[1/6] aapt2 compile & link"
 "$AAPT2" compile --dir app/src/main/res -o build/res.zip
 "$AAPT2" link -o build/unsigned.apk -I "$AJAR" \
   --manifest app/src/main/AndroidManifest.xml \
-  --java build/gen --min-sdk-version 23 --target-sdk-version 31 build/res.zip
+  --java build/gen --min-sdk-version 23 --target-sdk-version 31 \
+  -A app/src/main/assets \
+  build/res.zip
 
 echo "[2/6] javac"
 find app/src/main/java build/gen -name "*.java" > build/sources.txt

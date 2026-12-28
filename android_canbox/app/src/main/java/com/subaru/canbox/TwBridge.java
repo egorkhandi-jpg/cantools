@@ -6,7 +6,6 @@ import android.os.Message;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
 
 public final class TwBridge {
     public interface Listener {
@@ -23,7 +22,6 @@ public final class TwBridge {
     public volatile long rx266 = 0;
     public volatile long rx1281 = 0;
     public volatile long rx1286 = 0;
-    public volatile boolean spoofedMcu = false;
 
     public final TwRawDevice raw = new TwRawDevice();
 
@@ -113,24 +111,6 @@ public final class TwBridge {
         }
     }
 
-    public void ensureMcuProfile() {
-        if (mModel == -1 && !spoofedMcu) {
-            spoofedMcu = true;
-            String ver = "RZ-VW-300-SJ-1.0";
-            write(TwProtocol.MSG_MCU_VERSION, 0, 0, ver);
-            raw.writeSmsg(TwProtocol.MSG_MCU_VERSION, (ver + "\0").getBytes(StandardCharsets.US_ASCII));
-            parseMcuVersion(ver);
-        }
-    }
-
-    public boolean isVw() {
-        return mModel == 48;
-    }
-
-    public boolean isToyota() {
-        return mModel == 17 || mModel == 22;
-    }
-
     public synchronized int write(int what, int arg1, int arg2, Object obj) {
         if (!available || twObj == null || writeMethod == null) return -1;
         try {
@@ -140,37 +120,6 @@ public final class TwBridge {
             status = "Ошибка write: " + t.getMessage();
             listener.onTwStatus(status);
             return -1;
-        }
-    }
-
-    public void sendSteering(float wheelDeg) {
-        byte[] p = TwProtocol.steeringPacket(wheelDeg);
-        if (raw.opened) {
-            raw.writeSmsg(TwProtocol.MSG_STEERING, p);
-        } else {
-            write(TwProtocol.MSG_STEERING, 0, 0, p);
-        }
-    }
-
-    public void sendClimate(byte[] payload5) {
-        int cmd = isVw() ? TwProtocol.CMD_CLIMATE_VW : TwProtocol.CMD_CLIMATE_TOYOTA;
-        if (raw.opened) {
-            byte[] p = new byte[2 + payload5.length];
-            p[0] = (byte) cmd;
-            p[1] = (byte) payload5.length;
-            System.arraycopy(payload5, 0, p, 2, payload5.length);
-            raw.writeSmsg(TwProtocol.MSG_CAN_DATA, p);
-        } else {
-            write(TwProtocol.MSG_CAN_DATA, cmd, payload5.length, payload5);
-        }
-    }
-
-    public void sendDoors(int doorsMask) {
-        byte[] d = TwProtocol.doorPacket(doorsMask);
-        if (raw.opened) {
-            raw.writeSmsg(TwProtocol.MSG_CAN_DATA, new byte[]{(byte) TwProtocol.CMD_DOORS_VW, 1, d[0]});
-        } else {
-            write(TwProtocol.MSG_CAN_DATA, TwProtocol.CMD_DOORS_VW, 1, d);
         }
     }
 

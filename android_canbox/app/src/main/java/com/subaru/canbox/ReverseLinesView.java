@@ -21,6 +21,9 @@ public final class ReverseLinesView extends View {
     private final Paint tickOutline = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hudBg = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hudText = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path sidePath = new Path();
+    private final Path tickL = new Path();
+    private final Path tickR = new Path();
 
     public ReverseLinesView(Context ctx) {
         super(ctx);
@@ -106,7 +109,8 @@ public final class ReverseLinesView extends View {
     }
 
     private void drawSide(Canvas canvas, int w, int h, double lateral, double maxD) {
-        Path path = new Path();
+        Path path = sidePath;
+        path.reset();
         final int steps = 48;
         boolean started = false;
         synchronized (geom) {
@@ -138,10 +142,12 @@ public final class ReverseLinesView extends View {
             ReverseGeometry.Point r2 = geom.projectBehindBumper(d, -outerLat + tickLenM, wheelDeg);
             if (!l1.valid || !r1.valid) return;
 
-            Path lp = new Path();
+            Path lp = tickL;
+            lp.reset();
             lp.moveTo(l1.u * w, l1.v * h);
             lp.lineTo(l2.u * w, l2.v * h);
-            Path rp = new Path();
+            Path rp = tickR;
+            rp.reset();
             rp.moveTo(r1.u * w, r1.v * h);
             rp.lineTo(r2.u * w, r2.v * h);
 

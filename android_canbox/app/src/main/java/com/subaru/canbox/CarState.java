@@ -15,6 +15,8 @@ public final class CarState {
     public volatile int framesPerSec = 0;
 
     public volatile float speedKmh = 0;
+    public volatile float gpsSpeedKmh = -1;   // скорость по GPS (км/ч), -1 — нет данных
+    public volatile long gpsSpeedAtMs;        // время последнего GPS-фикса скорости
     public volatile int rpm = 0;
     public volatile String gear = "?";
     public volatile int acc = -1;
@@ -81,6 +83,15 @@ public final class CarState {
 
     public final TpmsProtocol.State tpms = new TpmsProtocol.State();
 
+    // SpeedCam: состояние предупреждения (пишет CanboxService.speedcamTick, читает UI)
+    public volatile boolean scActive = false;
+    public volatile int scLimit = 0;
+    public volatile int scDistM = -1;
+    public volatile int scType = -1;
+    public volatile int scExceed = 0;
+    /** Курс движения по GPS (0 = север, по часовой). &lt; 0 — неизвестен. */
+    public volatile float headingDeg = -1f;
+
     private long lastFuelNanos = 0;
     private long lastSpeedNanos = 0;
     private long lastRpmNanos = 0;
@@ -94,6 +105,9 @@ public final class CarState {
     private int prevBelt = -2;
     private int prevParkBrake = -2;
     private int prevNearLights = -2;
+    private String last148Raw = "";
+    /** До этого момента (System.currentTimeMillis) логируются изменения байт кадра 0x148. */
+    public static volatile long log148UntilMs = 0;
 
     public synchronized void logEvent(String msg) {
         String ts = logTimeFmt.format(new Date());
@@ -241,11 +255,16 @@ public final class CarState {
                         if (g >= 1 && g <= 6) newGear = (manual ? "M" : "D") + g;
                         else newGear = String.format(Locale.US, "?(%02X)", b6);
                     }
+                    String raw = hex(d, len);
                     if (!newGear.equals(gear) && newGear.startsWith("?")) {
-                        logEvent("0x148 неизвестный код селектора: " + hex(d, len));
+                        logEvent("0x148 неизвестный код селектора: " + raw);
                     }
+                    if (log148UntilMs > now && !raw.equals(last148Raw)) {
+                        logEvent("0x148: " + raw + " → " + newGear + (manual ? " (manual)" : ""));
+                    }
+                    last148Raw = raw;
                     gear = newGear;
-                    rawFrames.put(id, hex(d, len));
+                    rawFrames.put(id, raw);
                 }
                 break;
             }

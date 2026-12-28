@@ -263,6 +263,21 @@ public final class TpmsProtocol {
             return n;
         }
 
+        /** Полный сброс состояния колёс: при (ре)подключении приёмника и при его отключении. */
+        public synchronized void resetWheels() {
+            for (Wheel w : wheels) {
+                w.seen = false;
+                w.lastSeenMs = 0;
+                w.counter = 0;
+                w.kpa = 0;
+                w.tempC = 0;
+                w.flags = 0;
+                w.rawBat = 0;
+                w.rawPressure = 0;
+            }
+            newDataSeq++;
+        }
+
         public synchronized boolean hasAlarm() {
             long now = System.currentTimeMillis();
             for (int i = 0; i < 4; i++) if (wheels[i].isAlarm(now)) return true;

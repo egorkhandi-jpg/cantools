@@ -40,6 +40,9 @@ public final class OverlayView extends View {
     private float downX, downY;
     private int startX, startY;
     private UiTheme theme;
+    private Shader bgShader;
+    private float bgShaderW = -1, bgShaderH = -1;
+    private boolean bgShaderLight;
 
     @SuppressLint("ClickableViewAccessibility")
     public OverlayView(Context ctx, WindowManager wm) {
@@ -115,10 +118,15 @@ public final class OverlayView extends View {
         if (w <= 0) return;
         float d = w / 365.0f;
 
-        UiTheme t = UiTheme.get(getContext());
-        this.theme = t;
+        UiTheme t = theme != null ? theme : UiTheme.get(getContext());
         rect.set(1, 1, w - 1, h - 1);
-        p.setShader(new LinearGradient(0, 0, w, h, t.overlayBgTop, t.overlayBgBottom, Shader.TileMode.CLAMP));
+        if (bgShader == null || bgShaderW != w || bgShaderH != h || bgShaderLight != t.light) {
+            bgShader = new LinearGradient(0, 0, w, h, t.overlayBgTop, t.overlayBgBottom, Shader.TileMode.CLAMP);
+            bgShaderW = w;
+            bgShaderH = h;
+            bgShaderLight = t.light;
+        }
+        p.setShader(bgShader);
         canvas.drawRoundRect(rect, 13 * d, 13 * d, p);
         p.setShader(null);
         p.setStyle(Paint.Style.STROKE);

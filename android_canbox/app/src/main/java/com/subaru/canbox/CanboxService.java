@@ -23,8 +23,13 @@ import android.view.WindowManager;
 
 import java.io.BufferedWriter;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FileReader;
+import java.io.InputStream;
 import java.io.OutputStreamWriter;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -51,6 +56,12 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     public static final String ACTION_DIAG_CLEAR_DTCS = "com.subaru.canbox.DIAG_CLEAR_DTCS";
     public static final String ACTION_DIAG_FREEZE = "com.subaru.canbox.DIAG_FREEZE";
     public static final String ACTION_DIAG_LIGHTS = "com.subaru.canbox.DIAG_LIGHTS";
+    public static final String ACTION_SPEEDCAM_UPDATE = "com.subaru.canbox.SPEEDCAM_UPDATE";
+    public static final String ACTION_SET_SPEEDCAM_URL = "com.subaru.canbox.SET_SPEEDCAM_URL";
+    public static final String ACTION_SPEEDCAM_IMPORT = "com.subaru.canbox.SPEEDCAM_IMPORT";
+    public static final String ACTION_SPEEDCAM_TEST = "com.subaru.canbox.SPEEDCAM_TEST";
+    public static final String ACTION_LOG_148 = "com.subaru.canbox.LOG_148";
+    public static final String EXTRA_URI = "uri";
     public static final String EXTRA_TANK_L = "tank_l";
     public static final String EXTRA_VALUE = "value";
     public static final String EXTRA_WHICH = "which";
@@ -78,10 +89,9 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     public static volatile String logPath = "";
     public static volatile boolean reverseLinesEnabled = true;
     public static volatile boolean climatePopupEnabled = true;
-    public static volatile boolean doorPopupEnabled = true;
-    public static volatile boolean tpmsPopupEnabled = true;
     public static volatile boolean cruiseSpeedMode = true;
     public static volatile boolean testingReverse = false;
+    public static volatile String speedcamInfo = "SpeedCam: база не загружена";
     private static volatile float testWheelDeg = 0f;
     private static volatile boolean testingDoors = false;
     private static volatile int testDoorMask = 0;
@@ -115,19 +125,9 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     private boolean climateAdded = false;
     private byte[] lastClimateUiPayload = null;
 
-    private DoorPopupView doorPopup;
-    private WindowManager.LayoutParams doorLp;
-    private boolean doorAdded = false;
-    private int lastDoorMask = -1;
-
-    private TpmsPopupView tpmsPopup;
-    private WindowManager.LayoutParams tpmsLp;
-    private boolean tpmsAdded = false;
-    private int lastTpmsSeen = 0;
-    private boolean lastTpmsAlarm = false;
-    private boolean tpmsDemoMode = false;
-    private long tpmsDemoUntil = 0;
-    private final TpmsProtocol.State demoTpms = new TpmsProtocol.State();
+    // демо TPMS (кнопка «Тест» на вкладке TPMS): показывается на вкладке 6 с
+    private static final TpmsProtocol.State demoTpms = new TpmsProtocol.State();
+    private static volatile long tpmsDemoUntil = 0;
 
     private NoticePopupView noticePopup;
     private WindowManager.LayoutParams noticeLp;
@@ -139,6 +139,22 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     private long lastMaintCheckAt = 0;
     private long lastEngineRunMs = 0;
 
+    // SpeedCam
+    private final SpeedcamStore speedcams = new SpeedcamStore();
+    private volatile boolean scLoaded = false;
+    private long lastScTickAt = 0;
+    private volatile android.location.Location lastLoc;
+    private boolean locStarted = false;
+    private android.media.ToneGenerator toneGen;
+    private long lastScBeepAt = 0;
+    private int lastScWarnIdx = -1;
+    private boolean scNoBaseLogged = false;
+    private boolean scNoGpsLogged = false;
+    private volatile boolean scDemo = false;
+    private long scDemoUntil = 0;
+    private static final long SC_AUTOCHECK_MS = 7L * 24 * 3600 * 1000;
+    private static final long SC_BEEP_REPEAT_MS = 5000;
+
     private final TwBridge tw = new TwBridge(this);
 
     private final ArrayBlockingQueue<String> logQueue = new ArrayBlockingQueue<>(LOG_QUEUE_CAP);
@@ -148,7 +164,6 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     private SharedPreferences prefs;
 
     private final Runnable hideClimateRunnable = () -> hideClimatePopup();
-    private final Runnable hideTpmsRunnable = () -> hideTpmsPopup();
     private final Runnable hideNoticeRunnable = () -> hideNoticePopup();
 
     private final java.util.concurrent.ExecutorService diskExec = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
@@ -190,8 +205,6 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
             if (inReverse) {
                 if (overlayAdded && overlay != null) overlay.setVisibility(android.view.View.GONE);
                 if (climateAdded) hideClimatePopup();
-                if (doorAdded) hideDoorPopup();
-                if (tpmsAdded) hideTpmsPopup();
                 if (noticeAdded) hideNoticePopup();
                 if (!reverseAdded) showReverseLines();
                 if (reverseAdded && reverseLines != null) {
@@ -204,8 +217,6 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
                 if (waitingR) {
                     if (overlayAdded && overlay != null) overlay.setVisibility(android.view.View.GONE);
                     if (climateAdded) hideClimatePopup();
-                    if (doorAdded) hideDoorPopup();
-                    if (tpmsAdded) hideTpmsPopup();
                     if (noticeAdded) hideNoticePopup();
                 } else {
                     if (overlayAdded && overlay != null) {
@@ -213,13 +224,6 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
                         boolean connected = running && (now - lastCanFrameAt < 2500);
                         overlay.update(STATE, connected);
                     }
-                    int mask = testingDoors ? testDoorMask : STATE.doorsMask;
-                    if (canOverlay && doorPopupEnabled && mask != 0) {
-                        if (!doorAdded || mask != lastDoorMask) showDoorPopup(mask);
-                    } else if (doorAdded) {
-                        hideDoorPopup();
-                    }
-                    updateTpmsAutoPopup(canOverlay);
                 }
             }
 
@@ -235,6 +239,10 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
                 lastMaintCheckAt = now;
                 checkEngineStop(now);
                 checkMaintenance(now);
+            }
+            if (now - lastScTickAt >= 1000) {
+                lastScTickAt = now;
+                speedcamTick(now);
             }
             DIAG.setLightsPolling((mainTabLights || overlayRequested) && !inReverse && !gearR);
             DIAG.setCruisePolling(mainTabLights && cruiseSpeedMode && !inReverse && !gearR);
@@ -291,19 +299,23 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         STATE.lastAvgL100 = prefs.getFloat("last_avg", 0f);
         reverseLinesEnabled = prefs.getBoolean("ui_reverse_lines", true);
         climatePopupEnabled = prefs.getBoolean("ui_climate_popup", true);
-        doorPopupEnabled = prefs.getBoolean("ui_door_popup", true);
-        tpmsPopupEnabled = prefs.getBoolean("ui_tpms_popup", true);
         cruiseSpeedMode = prefs.getBoolean("ui_cruise_speed", true);
         overlayRequested = prefs.getBoolean("overlay_enabled", false);
         toWarnKm = prefs.getInt("to_warn_km", 500);
         STATE.totalOdometerKm = prefs.getFloat("odometer_base_km", 0f) + prefs.getFloat("odometer_acc_km", 0f);
         STATE.totalMotohours = prefs.getFloat("motohours_total", 0f);
-        STATE.tpms.enabled = tpmsPopupEnabled;
         reverseGeom.copyFrom(ReverseGeometry.decode(prefs.getString("reverse_geom_v1", null)));
         logPath = new File(getExternalFilesDir(null), "can_drive_log.csv").getAbsolutePath();
         try {
             DTC_DICT.load(getAssets().open("dtc_ru.csv"));
         } catch (Exception ignored) {}
+
+        loadSpeedcamBase();
+        startLocation();
+        if (!prefs.getString("sc_url", "").isEmpty()
+                && System.currentTimeMillis() - prefs.getLong("sc_last_check", 0) > SC_AUTOCHECK_MS) {
+            diskExec.execute(this::downloadSpeedcamBase);
+        }
 
         tw.start();
         STATE.logEvent("Сервис запущен");
@@ -420,15 +432,6 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
                 climatePopupEnabled = en;
                 prefs.edit().putBoolean("ui_climate_popup", en).apply();
                 if (!en) ui.post(this::hideClimatePopup);
-            } else if ("doors".equals(which)) {
-                doorPopupEnabled = en;
-                prefs.edit().putBoolean("ui_door_popup", en).apply();
-                if (!en) ui.post(this::hideDoorPopup);
-            } else if ("tpms".equals(which)) {
-                tpmsPopupEnabled = en;
-                STATE.tpms.enabled = en;
-                prefs.edit().putBoolean("ui_tpms_popup", en).apply();
-                if (!en) ui.post(this::hideTpmsPopup);
             }
             notifyStateChanged();
             return START_STICKY;
@@ -443,8 +446,6 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
                         lastClimateUiPayload = null;
                         maybeShowClimatePopup(true);
                     });
-                } else if ("doors".equals(test)) {
-                    new Thread(this::runDoorTest, "door-test").start();
                 } else if ("tpms".equals(test)) {
                     ui.post(this::runTpmsTest);
                 }
@@ -466,6 +467,50 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         }
         if (ACTION_DIAG_LIGHTS.equals(act)) {
             mainTabLights = intent.getBooleanExtra(EXTRA_ENABLED, false);
+            return START_STICKY;
+        }
+        if (ACTION_SPEEDCAM_UPDATE.equals(act)) {
+            diskExec.execute(this::downloadSpeedcamBase);
+            return START_STICKY;
+        }
+        if (ACTION_SPEEDCAM_IMPORT.equals(act)) {
+            String uri = intent.getStringExtra(EXTRA_URI);
+            if (uri != null) {
+                android.net.Uri u = android.net.Uri.parse(uri);
+                diskExec.execute(() -> importSpeedcamBase(u));
+            }
+            return START_STICKY;
+        }
+        if (ACTION_SPEEDCAM_TEST.equals(act)) {
+            scDemo = true;
+            scDemoUntil = System.currentTimeMillis() + 6000;
+            CarState s = STATE;
+            s.scActive = true;
+            s.scLimit = 60;
+            s.scDistM = 320;
+            s.scExceed = Math.max(1, Math.round(s.speedKmh > 60 ? s.speedKmh - 60 : 12));
+            s.scType = 1;
+            s.logEvent("SpeedCam: тест — знак 60, 320 м, превышение (6 с)");
+            beep();
+            notifyStateChanged();
+            return START_STICKY;
+        }
+        if (ACTION_SET_SPEEDCAM_URL.equals(act)) {
+            String url = intent.getStringExtra(EXTRA_VALUE);
+            if (url != null) {
+                String u = url.trim();
+                prefs.edit().putString("sc_url", u).apply();
+                STATE.logEvent("SpeedCam: URL базы сохранён (" + u + ")");
+                if (u.startsWith("http://")) {
+                    STATE.logEvent("SpeedCam: внимание — http:// блокируется Android 9+ (cleartext), используйте https://");
+                }
+                notifyStateChanged();
+            }
+            return START_STICKY;
+        }
+        if (ACTION_LOG_148.equals(act)) {
+            CarState.log148UntilMs = System.currentTimeMillis() + 60000;
+            STATE.logEvent("Лог селектора 0x148 включён на 60 с (пишутся только изменения байт)");
             return START_STICKY;
         }
         if (ACTION_DIAG_READ_DTCS.equals(act)) {
@@ -491,6 +536,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
             return START_STICKY;
         }
         ensureWorkersStarted();
+        startLocation();
         syncOverlay();
         return START_STICKY;
     }
@@ -499,7 +545,6 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         if (running) return;
         running = true;
         STATE.status = "Запуск...";
-        STATE.tpms.enabled = tpmsPopupEnabled;
         worker = new Thread(this::connectionLoop, "op2-worker");
         worker.start();
         tpmsWorker = new Thread(this::tpmsConnectionLoop, "tpms-worker");
@@ -528,147 +573,34 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         notifyStateChanged();
     }
 
-    private void runDoorTest() {
-        if (testingDoors) return;
-        testingDoors = true;
-        STATE.status = "Тест дверей: передняя левая (1.5 с)...";
-        notifyStateChanged();
-        testDoorMask = 0x01;
-        sleep(1500);
-        STATE.status = "Тест дверей: передняя левая + багажник (1.5 с)...";
-        notifyStateChanged();
-        testDoorMask = 0x11;
-        sleep(1500);
-        testDoorMask = 0;
-        testingDoors = false;
-        STATE.status = "Тест дверей завершён";
-        notifyStateChanged();
-    }
 
-    private void showDoorPopup(int mask) {
-        if (doorPopup == null) {
-            doorPopup = new DoorPopupView(this);
-            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-            doorLp = new WindowManager.LayoutParams(
-                    (int) (dm.widthPixels * 0.62f),
-                    (int) (dm.heightPixels * 0.56f),
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                    PixelFormat.TRANSLUCENT);
-            doorLp.gravity = Gravity.CENTER;
-        }
-        doorPopup.updateDoors(mask, STATE);
-        lastDoorMask = mask;
-        try {
-            if (!doorAdded) {
-                wm.addView(doorPopup, doorLp);
-                doorAdded = true;
-            }
-        } catch (Exception e) {
-            STATE.status = "Ошибка попапа дверей: " + e.getMessage();
-        }
-    }
 
-    private void hideDoorPopup() {
-        if (doorAdded && doorPopup != null) {
-            try { wm.removeView(doorPopup); } catch (Exception ignored) {}
-            doorAdded = false;
-        }
-        lastDoorMask = -1;
-    }
 
     private void runTpmsTest() {
-        if (STATE.tpms.seenCount() > 0) {
-            tpmsDemoMode = false;
-            STATE.status = "Показ живых данных TPMS (6 с)";
-            showTpmsPopup(false, 6000);
-            return;
-        }
+        demoTpms.resetWheels();
         demoTpms.wheels[0].seen = true;
         demoTpms.wheels[0].kpa = 230;
         demoTpms.wheels[0].tempC = 24;
-        demoTpms.wheels[0].rawBat = 30;
         demoTpms.wheels[1].seen = true;
         demoTpms.wheels[1].kpa = 230;
         demoTpms.wheels[1].tempC = 25;
-        demoTpms.wheels[1].rawBat = 30;
         demoTpms.wheels[2].seen = true;
         demoTpms.wheels[2].kpa = 220;
         demoTpms.wheels[2].tempC = 23;
-        demoTpms.wheels[2].rawBat = 29;
         demoTpms.wheels[3].seen = true;
         demoTpms.wheels[3].kpa = 158;
         demoTpms.wheels[3].tempC = 24;
-        demoTpms.wheels[3].rawBat = 28;
-        tpmsDemoMode = true;
         tpmsDemoUntil = System.currentTimeMillis() + 6000;
-        STATE.status = "Демо TPMS (6 с): ЗП 1.6 бар — пример тревоги";
-        showTpmsPopup(true, 6000);
+        STATE.logEvent("TPMS: демо-режим (6 с) — вкладка TPMS, кнопка моргает красным");
     }
 
-    private void updateTpmsAutoPopup(boolean canOverlay) {
-        if (tpmsDemoMode) {
-            if (System.currentTimeMillis() > tpmsDemoUntil) {
-                tpmsDemoMode = false;
-                hideTpmsPopup();
-            } else if (tpmsPopup != null) {
-                tpmsPopup.updateState(demoTpms, true);
-            }
-            return;
-        }
-        int seenNow = STATE.tpms.seenCount();
-        boolean alarmNow = STATE.tpms.hasAlarm();
-        if (canOverlay && tpmsPopupEnabled && !"R".equals(STATE.gear)) {
-            if ((seenNow > lastTpmsSeen && seenNow > 0) || (alarmNow && !lastTpmsAlarm)) {
-                showTpmsPopup(false, alarmNow ? 8000 : 6000);
-            } else if (tpmsAdded && tpmsPopup != null) {
-                tpmsPopup.updateState(STATE.tpms, false);
-            }
-        } else if (tpmsAdded && !tpmsDemoMode) {
-            hideTpmsPopup();
-        }
-        lastTpmsSeen = seenNow;
-        lastTpmsAlarm = alarmNow;
+    /** Демо-состояние TPMS для вкладки (null — демо неактивно). */
+    public static TpmsProtocol.State tpmsDemoState() {
+        return System.currentTimeMillis() < tpmsDemoUntil ? demoTpms : null;
     }
 
-    private void showTpmsPopup(boolean demo, long durationMs) {
-        if (!Settings.canDrawOverlays(this) || "R".equals(STATE.gear)) return;
-        if (tpmsPopup == null) {
-            tpmsPopup = new TpmsPopupView(this);
-            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-            tpmsLp = new WindowManager.LayoutParams(
-                    (int) (dm.widthPixels * 0.50f),
-                    (int) (dm.heightPixels * 0.65f),
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                    PixelFormat.TRANSLUCENT);
-            tpmsLp.gravity = Gravity.CENTER;
-        }
-        tpmsPopup.updateState(demo ? demoTpms : STATE.tpms, demo);
-        if (!demo) {
-            tpmsPopup.setCarLights(STATE.nearLights == 1, STATE.parkLights == 1, STATE.doorsMask);
-        } else {
-            tpmsPopup.setCarLights(false, false, 0);
-        }
-        try {
-            if (!tpmsAdded) {
-                wm.addView(tpmsPopup, tpmsLp);
-                tpmsAdded = true;
-            }
-            ui.removeCallbacks(hideTpmsRunnable);
-            ui.postDelayed(hideTpmsRunnable, durationMs);
-        } catch (Exception e) {
-            STATE.tpms.status = "Ошибка попапа TPMS: " + e.getMessage();
-        }
-    }
 
-    private void hideTpmsPopup() {
-        ui.removeCallbacks(hideTpmsRunnable);
-        if (tpmsAdded && tpmsPopup != null) {
-            try { wm.removeView(tpmsPopup); } catch (Exception ignored) {}
-            tpmsAdded = false;
-        }
-    }
+
 
     private void showReverseLines() {
         if (reverseLines == null) {
@@ -786,10 +718,10 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         if (climatePopup == null) {
             climatePopup = new ClimatePopupView(this);
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-            int cw = (int) (dm.widthPixels * 0.60f);
+            int[] size = ClimatePopupStyle.popupSize(dm.widthPixels, dm.heightPixels);
             climateLp = new WindowManager.LayoutParams(
-                    cw,
-                    (int) (cw * (352.0f / 768.0f)),
+                    size[0],
+                    size[1],
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                     PixelFormat.TRANSLUCENT);
@@ -949,8 +881,6 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         UiTheme t = UiTheme.get(this);
         if (overlay != null) overlay.setTheme(t);
         if (climatePopup != null) climatePopup.setTheme(t);
-        if (doorPopup != null) doorPopup.setTheme(t);
-        if (tpmsPopup != null) tpmsPopup.setTheme(t);
     }
 
     private void saveTrip() {
@@ -1120,8 +1050,6 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
             stopReverseCalibration();
             hideReverseLines();
             hideClimatePopup();
-            hideDoorPopup();
-            hideTpmsPopup();
             hideNoticePopup();
         });
         stopForeground(true);
@@ -1135,9 +1063,19 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         saveTrip();
         tw.close();
         diskExec.shutdown();
+        if (locStarted) {
+            try {
+                android.location.LocationManager lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+                if (lm != null) lm.removeUpdates(locListener);
+            } catch (Exception ignored) {}
+            locStarted = false;
+        }
+        if (toneGen != null) {
+            try { toneGen.release(); } catch (Exception ignored) {}
+            toneGen = null;
+        }
         ui.removeCallbacks(overlayTick);
         ui.removeCallbacks(hideClimateRunnable);
-        ui.removeCallbacks(hideTpmsRunnable);
         ui.removeCallbacks(hideNoticeRunnable);
         try { unregisterReceiver(usbReceiver); } catch (Exception ignored) {}
         synchronized (this) {
@@ -1152,8 +1090,6 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         reverseGate.reset();
         hideReverseLines();
         hideClimatePopup();
-        hideDoorPopup();
-        hideTpmsPopup();
         hideNoticePopup();
         super.onDestroy();
     }
@@ -1210,9 +1146,12 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     private boolean loggedSpareFrame = false;
 
     @Override public void onTpmsFrame(byte[] frame) {
-        if (!loggedSpareFrame && frame != null && frame.length == 10 && (frame[3] & 0xFF) == TpmsProtocol.ID_SPARE) {
-            loggedSpareFrame = true;
-            STATE.logEvent("TPMS: служебный кадр ID=0x05 (без датчика запаски): " + CarState.hex(frame, frame.length));
+        if (frame != null && frame.length == 10 && (frame[3] & 0xFF) == TpmsProtocol.ID_SPARE) {
+            if (!loggedSpareFrame) {
+                loggedSpareFrame = true;
+                STATE.logEvent("TPMS: служебный кадр ID=0x05 игнорируется (датчика запаски в комплектации нет)");
+            }
+            return;
         }
         int prevSeen = STATE.tpms.seenCount();
         boolean prevHs = STATE.tpms.handshaken;
@@ -1229,7 +1168,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     }
 
     @Override public void onTwStatus(String status) {
-        STATE.twStatus = "Отключена (EACCES)";
+        STATE.twStatus = status != null && !status.isEmpty() ? status : "Отключена";
     }
 
     @Override public void onTwMcu(String info) {
@@ -1243,10 +1182,258 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
                 "ЗХ: %s (%s) | Климат: %s (%s) | Двери: %s (%s, маска=%02X) | %s | АКПП: %s | Руль: %+.1f°",
                 reverseLinesEnabled ? "ВКЛ" : "ВЫКЛ", reverseAdded ? "экран" : "скрыт",
                 climatePopupEnabled ? "ВКЛ" : "ВЫКЛ", climateAdded ? "экран" : "скрыт",
-                doorPopupEnabled ? "ВКЛ" : "ВЫКЛ", doorAdded ? "экран" : "скрыт",
                 testingDoors ? testDoorMask : STATE.doorsMask,
                 STATE.tpms.compactLine(),
                 STATE.gear, testingReverse ? testWheelDeg : STATE.wheelDeg);
+    }
+
+    // ---------- SpeedCam ----------
+
+    // анонимный класс, а не лямбда: на API 23–28 методы onStatusChanged/onProvider*
+    // абстрактные, лямбда дала бы AbstractMethodError (minSdk 23)
+    private final android.location.LocationListener locListener = new android.location.LocationListener() {
+        @Override public void onLocationChanged(android.location.Location loc) {
+            if (loc != null && (!loc.hasAccuracy() || loc.getAccuracy() < 100)) lastLoc = loc;
+            if (loc != null) {
+                STATE.gpsSpeedKmh = loc.getSpeed() * 3.6f;
+                STATE.gpsSpeedAtMs = System.currentTimeMillis();
+            }
+            if (loc != null && loc.hasBearing() && loc.getSpeed() > 1.0f) {
+                STATE.headingDeg = loc.getBearing();
+            }
+        }
+        @Override public void onStatusChanged(String provider, int status, android.os.Bundle extras) {}
+        @Override public void onProviderEnabled(String provider) {}
+        @Override public void onProviderDisabled(String provider) {}
+    };
+
+    private void startLocation() {
+        if (locStarted) return;
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+        try {
+            android.location.LocationManager lm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+            if (lm == null) return;
+            android.location.Location last = lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER);
+            if (last == null) last = lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER);
+            if (last != null) lastLoc = last;
+            lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 1000, 5f, locListener, Looper.getMainLooper());
+            try {
+                lm.requestLocationUpdates(android.location.LocationManager.NETWORK_PROVIDER, 1000, 10f, locListener, Looper.getMainLooper());
+            } catch (Exception ignored) {}
+            locStarted = true;
+        } catch (Exception ignored) {}
+    }
+
+    private void loadSpeedcamBase() {
+        File f = new File(getFilesDir(), "speedcam_rus.txt");
+        if (!f.exists()) {
+            File ext = new File(getExternalFilesDir(null), "speedcam_rus.txt");
+            if (ext.exists()) f = ext;
+        }
+        if (!f.exists()) {
+            scLoaded = false;
+            speedcamInfo = "SpeedCam: файла базы нет (Настройки → обновить)";
+            return;
+        }
+        try (FileReader fr = new FileReader(f)) {
+            speedcams.load(fr);
+            scLoaded = speedcams.isLoaded();
+            speedcamInfo = String.format(Locale.US, "SpeedCam: %d камер%s",
+                    speedcams.count(), speedcams.malformed() > 0 ? " (" + speedcams.malformed() + " строк пропущено)" : "");
+            if (scLoaded) STATE.logEvent(speedcamInfo);
+        } catch (Exception e) {
+            scLoaded = false;
+            speedcamInfo = "SpeedCam: ошибка чтения базы: " + e.getMessage();
+            STATE.logEvent(speedcamInfo);
+        }
+    }
+
+    private void downloadSpeedcamBase() {
+        String url = prefs.getString("sc_url", "");
+        if (url.isEmpty()) {
+            STATE.logEvent("SpeedCam: URL базы не задан (Настройки)");
+            speedcamInfo = "SpeedCam: URL базы не задан";
+            notifyStateChanged();
+            return;
+        }
+        HttpURLConnection c = null;
+        try {
+            STATE.logEvent("SpeedCam: проверка обновления базы…");
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(30000);
+            c.setIfModifiedSince(prefs.getLong("sc_last_modified", 0));
+            int code = c.getResponseCode();
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                prefs.edit().putLong("sc_last_check", System.currentTimeMillis()).apply();
+                speedcamInfo = "SpeedCam: база актуальна (304)";
+                STATE.logEvent(speedcamInfo);
+                notifyStateChanged();
+                return;
+            }
+            if (code != HttpURLConnection.HTTP_OK) {
+                STATE.logEvent("SpeedCam: HTTP " + code);
+                speedcamInfo = "SpeedCam: HTTP " + code;
+                notifyStateChanged();
+                return;
+            }
+            File tmp = new File(getFilesDir(), "speedcam_rus.txt.new");
+            long total = 0;
+            try (InputStream in = c.getInputStream();
+                 FileOutputStream out = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > 32L * 1024 * 1024) throw new java.io.IOException("файл больше 32 МБ");
+                    out.write(buf, 0, n);
+                }
+            }
+            replaceBaseFile(tmp);
+            prefs.edit().putLong("sc_last_modified", c.getLastModified())
+                    .putLong("sc_last_check", System.currentTimeMillis()).apply();
+            loadSpeedcamBase();
+            STATE.logEvent("SpeedCam: база обновлена (" + total / 1024 + " КБ)");
+            notifyStateChanged();
+        } catch (Exception e) {
+            STATE.logEvent("SpeedCam: ошибка загрузки: " + e.getMessage());
+            speedcamInfo = "SpeedCam: ошибка загрузки";
+            notifyStateChanged();
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /** Атомарная замена базы: dst → dst.bak, tmp → dst; при сбое откат из .bak. */
+    private void replaceBaseFile(File tmp) throws java.io.IOException {
+        File dst = new File(getFilesDir(), "speedcam_rus.txt");
+        File bak = new File(getFilesDir(), "speedcam_rus.txt.bak");
+        if (bak.exists() && !bak.delete()) throw new java.io.IOException("не удалось удалить старый .bak");
+        boolean hadDst = dst.exists();
+        if (hadDst && !dst.renameTo(bak)) throw new java.io.IOException("не удалось сохранить резервную копию базы");
+        if (!tmp.renameTo(dst)) {
+            if (hadDst && bak.exists() && !bak.renameTo(dst)) {
+                throw new java.io.IOException("сбой замены базы, резервная копия не восстановлена");
+            }
+            throw new java.io.IOException("не удалось сохранить новый файл базы");
+        }
+        if (bak.exists()) bak.delete();
+    }
+
+    private void importSpeedcamBase(android.net.Uri uri) {
+        File tmp = new File(getFilesDir(), "speedcam_rus.txt.new");
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new java.io.IOException("не удалось открыть файл");
+            long total = 0;
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > 32L * 1024 * 1024) throw new java.io.IOException("файл больше 32 МБ");
+                    out.write(buf, 0, n);
+                }
+            }
+            replaceBaseFile(tmp);
+            prefs.edit().remove("sc_last_modified").apply();
+            loadSpeedcamBase();
+            STATE.logEvent("SpeedCam: база импортирована из файла (" + total / 1024 + " КБ)");
+            notifyStateChanged();
+        } catch (Exception e) {
+            tmp.delete();
+            STATE.logEvent("SpeedCam: ошибка импорта: " + e.getMessage());
+            speedcamInfo = "SpeedCam: ошибка импорта";
+            notifyStateChanged();
+        }
+    }
+
+    private void speedcamTick(long now) {
+        CarState s = STATE;
+        if (scDemo) {
+            if (now > scDemoUntil) {
+                scDemo = false;
+                s.scActive = false;
+            } else {
+                return; // тест: держим демо-состояние, не перезаписываем
+            }
+        }
+        if (!scLoaded) {
+            if (s.scActive) { s.scActive = false; lastScWarnIdx = -1; }
+            if (!scNoBaseLogged) {
+                scNoBaseLogged = true;
+                s.logEvent("SpeedCam: база не загружена — импортируйте файл (Настройки → «Импорт базы…»)");
+            }
+            return;
+        }
+        scNoBaseLogged = false;
+        if (lastLoc == null) {
+            if (s.scActive) { s.scActive = false; lastScWarnIdx = -1; }
+            if (!scNoGpsLogged) {
+                scNoGpsLogged = true;
+                s.logEvent("SpeedCam: база " + speedcams.count() + " камер, ожидание GPS-фикса…");
+            }
+            return;
+        }
+        if (scNoGpsLogged) {
+            scNoGpsLogged = false;
+            s.logEvent("SpeedCam: GPS-фикс получен (точность "
+                    + (lastLoc.hasAccuracy() ? Math.round(lastLoc.getAccuracy()) + " м" : "?") + ")");
+        }
+        double bearing = (s.speedKmh > 10.0 && lastLoc.hasBearing()) ? lastLoc.getBearing() : -1;
+        SpeedcamStore.Hit hit = speedcams.nearest(
+                lastLoc.getLatitude(), lastLoc.getLongitude(), bearing, 700);
+        boolean near = hit.index >= 0;
+        boolean inZone = near && hit.distM <= SpeedcamStore.alertRadiusM(s.speedKmh);
+        boolean mobile = hit.type == SpeedcamStore.TYPE_MOBILE;
+        boolean noLimit = near && hit.speed <= 0;
+        boolean exceed = hit.speed > 0 && s.speedKmh > hit.speed;
+        // политика владельца (2026-12-28): предупреждать о любой камере в зоне,
+        // в том числе без известного лимита (антирадар-логика)
+        boolean warn = inZone && (mobile || noLimit || exceed);
+        s.scActive = warn;
+        if (near) {
+            s.scLimit = hit.speed;
+            s.scDistM = (int) Math.round(hit.distM);
+            s.scType = hit.type;
+            s.scExceed = hit.speed > 0 ? Math.max(0, Math.round(s.speedKmh - hit.speed)) : 0;
+        } else {
+            s.scDistM = -1;
+            s.scLimit = 0;
+            s.scExceed = 0;
+            s.scType = -1;
+        }
+        if (warn && hit.index != lastScWarnIdx) {
+            lastScWarnIdx = hit.index;
+            String msg = "SpeedCam: "
+                    + (hit.speed > 0 ? hit.speed + " км/ч, " : "")
+                    + Math.round(hit.distM) + " м, "
+                    + (mobile ? "мобильная" : (noLimit ? "камера (лимит неизвестен)"
+                    : "превышение +" + s.scExceed));
+            s.logEvent(msg);
+            beep();
+            lastScBeepAt = now;
+        } else if (warn && now - lastScBeepAt >= SC_BEEP_REPEAT_MS) {
+            lastScBeepAt = now;
+            beep();
+        }
+        if (!warn && (!near || hit.index != lastScWarnIdx)) lastScWarnIdx = -1;
+    }
+
+    private void beep() {
+        try {
+            if (toneGen == null) {
+                // STREAM_ALARM: громче и не привязан к громкости уведомлений (на магнитолах она часто 0)
+                toneGen = new android.media.ToneGenerator(
+                        android.media.AudioManager.STREAM_ALARM, 100);
+            }
+            toneGen.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 180);
+            ui.postDelayed(() -> {
+                try {
+                    if (toneGen != null) toneGen.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 180);
+                } catch (Throwable ignored) {}
+            }, 240);
+        } catch (Throwable ignored) {}
     }
 
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();

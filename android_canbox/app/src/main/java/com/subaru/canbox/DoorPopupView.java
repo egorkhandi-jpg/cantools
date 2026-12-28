@@ -14,12 +14,15 @@ public final class DoorPopupView extends LinearLayout {
     private final TextView countTv;
     private final TextView listTv;
     private final View divider;
+    private final GradientDrawable bg = new GradientDrawable();
 
     public DoorPopupView(Context ctx) {
         super(ctx);
         setOrientation(HORIZONTAL);
         int pad = dp(16);
         setPadding(pad + dp(4), pad, pad + dp(8), pad);
+        bg.setCornerRadius(dp(22));
+        setBackground(bg);
 
         LinearLayout left = new LinearLayout(ctx);
         left.setOrientation(VERTICAL);
@@ -32,6 +35,7 @@ public final class DoorPopupView extends LinearLayout {
         left.addView(titleTv);
 
         carStage = new CarStageView(ctx);
+        carStage.setShowTpms(false);
         left.addView(carStage, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
         addView(left, new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1.35f));
 
@@ -67,12 +71,12 @@ public final class DoorPopupView extends LinearLayout {
         setTheme(UiTheme.get(ctx));
     }
 
+    private UiTheme curTheme;
+
     public void setTheme(UiTheme t) {
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(t.panelSolid);
-        g.setCornerRadius(dp(22));
-        g.setStroke(dp(1.5f), t.orange);
-        setBackground(g);
+        curTheme = t;
+        bg.setColor(t.panelSolid);
+        bg.setStroke(dp(1.5f), t.orange);
         divider.setBackgroundColor(t.divider);
         listTv.setTextColor(t.txt);
         carStage.setTheme(t);
@@ -80,9 +84,8 @@ public final class DoorPopupView extends LinearLayout {
     }
 
     public void updateDoors(int mask, CarState s) {
-        setTheme(UiTheme.get(getContext()));
+        if (curTheme == null) setTheme(UiTheme.get(getContext()));
         carStage.setCarData(s.nearLights == 1, s.parkLights == 1, mask);
-        carStage.setTpms(s.tpms);
         int n = Integer.bitCount(mask & 0x1F);
         countTv.setText("Открыто " + n + " " + plural(n));
         StringBuilder sb = new StringBuilder();

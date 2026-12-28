@@ -62,6 +62,7 @@ public final class TpmsPopupView extends LinearLayout {
     }
 
     public void setTheme(UiTheme t) {
+        curTheme = t;
         bg.setColor(t.panelSolid);
         titleTv.setTextColor(t.txt);
         normTv.setTextColor(t.muted);
@@ -73,9 +74,11 @@ public final class TpmsPopupView extends LinearLayout {
         carStage.setCarData(near, park, doors);
     }
 
+    private UiTheme curTheme;
+
     public void updateState(TpmsProtocol.State s, boolean demo) {
-        UiTheme t = UiTheme.get(getContext());
-        setTheme(t);
+        if (curTheme == null) setTheme(UiTheme.get(getContext()));
+        UiTheme t = curTheme;
         carStage.setTpms(s);
         long now = System.currentTimeMillis();
         StringBuilder alarms = new StringBuilder();

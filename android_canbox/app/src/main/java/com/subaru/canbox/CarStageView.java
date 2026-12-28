@@ -25,9 +25,34 @@ public final class CarStageView extends View {
     private boolean nearLights = false;
     private boolean parkLights = false;
     private int doorsMask = 0;
+    private boolean drawCar = true;
     private TpmsProtocol.State tpms;
     private boolean showTpms = true;
     private UiTheme theme;
+    // dirty-check: не перерисовывать, если состояние не изменилось (аудит v2.8+ M6)
+    private long lastTpmsSeq = -1;
+    private boolean lastTpmsAlarm;
+    private int lastTpmsStaleSig = -1;
+    // кэш объектов, которые раньше создавались на каждый onDraw
+    private BlurMaskFilter cachedBlur;
+    private float cachedBlurSx = -1f;
+    private Shader cachedBeam1, cachedBeam2;
+    private float cachedShaderTop = Float.NaN;
+    // курс движения: в 3D-режиме оверлеи (двери/ТПМС) вращаются вместе с моделью
+    private float headingTarget = 0f;
+    private float headingCur = 0f;
+
+    public void setHeading(float deg) {
+        if (deg < 0f) return;
+        headingTarget = deg;
+        if (!drawCar) invalidate();
+    }
+
+    public void setDrawCar(boolean draw) {
+        if (drawCar == draw) return;
+        drawCar = draw;
+        invalidate();
+    }
 
     public CarStageView(Context ctx) {
         super(ctx);
@@ -42,6 +67,9 @@ public final class CarStageView extends View {
     }
 
     public void setCarData(boolean nearLights, boolean parkLights, int doorsMask) {
+        if (this.nearLights == nearLights && this.parkLights == parkLights && this.doorsMask == doorsMask) {
+            return;
+        }
         this.nearLights = nearLights;
         this.parkLights = parkLights;
         this.doorsMask = doorsMask;
@@ -49,8 +77,20 @@ public final class CarStageView extends View {
     }
 
     public void setTpms(TpmsProtocol.State tpms) {
+        boolean changed = this.tpms != tpms;
         this.tpms = tpms;
-        invalidate();
+        if (tpms != null) {
+            long seq = tpms.newDataSeq;
+            boolean alarm = tpms.hasAlarm();
+            long now = System.currentTimeMillis();
+            int staleSig = 0;
+            for (int i = 0; i < 4; i++) if (tpms.wheels[i].isStale(now)) staleSig |= 1 << i;
+            if (seq != lastTpmsSeq || alarm != lastTpmsAlarm || staleSig != lastTpmsStaleSig) changed = true;
+            lastTpmsSeq = seq;
+            lastTpmsAlarm = alarm;
+            lastTpmsStaleSig = staleSig;
+        }
+        if (changed) invalidate();
     }
 
     public void setShowTpms(boolean show) {
@@ -77,30 +117,56 @@ public final class CarStageView extends View {
         matrix.postScale(sx, sy);
         matrix.postTranslate(left, top);
 
-        if (nearLights) {
-            drawBeams(canvas, left, top, sx, sy, carW);
-        }
+        if (drawCar) {
+            if (nearLights) {
+                drawBeams(canvas, left, top, sx, sy, carW);
+            }
 
-        tmpRect.set(left, top, left + carW, top + carH);
-        canvas.drawBitmap(carBmp, null, tmpRect, bmpPaint);
+            tmpRect.set(left, top, left + carW, top + carH);
+            canvas.drawBitmap(carBmp, null, tmpRect, bmpPaint);
 
-        if (nearLights || parkLights) {
-            drawHeadlightLenses(canvas, matrix);
+            if (nearLights || parkLights) {
+                drawHeadlightLenses(canvas, matrix);
+            }
         }
-        if (doorsMask != 0) {
-            drawDoors(canvas, matrix);
-        }
-        if (showTpms) {
-            drawTpmsTags(canvas, w, h);
+        if (doorsMask != 0 || showTpms) {
+            // в 3D-режиме оверлеи поворачиваются по курсу вместе с моделью
+            if (!drawCar) {
+                if (GlbModel.angleDeltaAbs(headingCur, headingTarget) > 0.5f) {
+                    headingCur = GlbModel.lerpAngleDeg(headingCur, headingTarget, 0.25f);
+                    postInvalidateOnAnimation();
+                } else {
+                    headingCur = headingTarget;
+                }
+                canvas.save();
+                canvas.rotate(headingCur, left + carW / 2f, top + carH / 2f);
+            }
+            if (doorsMask != 0) {
+                drawDoors(canvas, matrix);
+            }
+            if (showTpms) {
+                drawTpmsTags(canvas, w, h);
+            }
+            if (!drawCar) canvas.restore();
         }
     }
 
     private void drawBeams(Canvas canvas, float left, float top, float sx, float sy, float carW) {
         p.setStyle(Paint.Style.FILL);
-        p.setMaskFilter(new BlurMaskFilter(6f * sx, BlurMaskFilter.Blur.NORMAL));
+        if (cachedBlur == null || cachedBlurSx != sx) {
+            cachedBlur = new BlurMaskFilter(6f * sx, BlurMaskFilter.Blur.NORMAL);
+            cachedBlurSx = sx;
+        }
+        p.setMaskFilter(cachedBlur);
 
-        p.setShader(new LinearGradient(0, top + 22 * sy, 0, top - 30 * sy,
-                new int[]{0x99FFF9C4, 0x3DFFF9C4, 0x00FFF9C4}, null, Shader.TileMode.CLAMP));
+        if (cachedBeam1 == null || cachedShaderTop != top) {
+            cachedBeam1 = new LinearGradient(0, top + 22 * sy, 0, top - 30 * sy,
+                    new int[]{0x99FFF9C4, 0x3DFFF9C4, 0x00FFF9C4}, null, Shader.TileMode.CLAMP);
+            cachedBeam2 = new LinearGradient(0, top + 20 * sy, 0, top - 24 * sy,
+                    0xBFFFFFFF, 0x00FFFDE7, Shader.TileMode.CLAMP);
+            cachedShaderTop = top;
+        }
+        p.setShader(cachedBeam1);
         path.reset();
         path.moveTo(left + 14 * sx, top + 22 * sy);
         path.lineTo(left - 8 * sx, top - 30 * sy);
@@ -117,8 +183,7 @@ public final class CarStageView extends View {
         path.close();
         canvas.drawPath(path, p);
 
-        p.setShader(new LinearGradient(0, top + 20 * sy, 0, top - 24 * sy,
-                0xBFFFFFFF, 0x00FFFDE7, Shader.TileMode.CLAMP));
+        p.setShader(cachedBeam2);
         path.reset();
         path.moveTo(left + 20 * sx, top + 20 * sy);
         path.lineTo(left + 4 * sx, top - 24 * sy);
