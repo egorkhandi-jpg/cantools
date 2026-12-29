@@ -325,13 +325,13 @@ public final class MainActivity extends Activity {
         scWarn.setVisibility(View.GONE);
         info.addView(scWarn, scLp);
 
-        info.addView(vSpacer());
-
-        // две большие карточки: ДВС (T OIL + T COOLANT) и CVT (T CVT + селектор),
-        // показатели — вложенные плитки в ряд по горизонтали
+        // две большие карточки: ДВС (T OIL + T COOLANT) и CVT (T CVT + селектор) —
+        // растянуты на всё свободное место колонки (weight 1)
         LinearLayout tempCards = new LinearLayout(this);
         tempCards.setOrientation(LinearLayout.HORIZONTAL);
-        info.addView(tempCards, marginBottom(u(8)));
+        LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        tcLp.setMargins(0, 0, 0, u(8));
+        info.addView(tempCards, tcLp);
 
         LinearLayout engCard = bigFluidCard("ДВС");
         tempOil = fluidBigVal();
@@ -339,8 +339,9 @@ public final class MainActivity extends Activity {
         LinearLayout engTiles = hFluidTiles();
         engTiles.addView(fluidTile(tempOil, "T OIL"), tileLp(true));
         engTiles.addView(fluidTile(tempCool, "T COOLANT"), tileLp(false));
-        engCard.addView(engTiles);
-        LinearLayout.LayoutParams engLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        engCard.addView(engTiles, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout.LayoutParams engLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         engLp.setMargins(0, 0, u(6), 0);
         tempCards.addView(engCard, engLp);
 
@@ -350,22 +351,23 @@ public final class MainActivity extends Activity {
         LinearLayout cvtTiles = hFluidTiles();
         cvtTiles.addView(fluidTile(tempCvt, "T CVT"), tileLp(true));
         cvtTiles.addView(fluidTile(gearCvtTv, "СЕЛЕКТОР"), tileLp(false));
-        cvtCard.addView(cvtTiles);
-        tempCards.addView(cvtCard, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        info.addView(vSpacer());
+        cvtCard.addView(cvtTiles, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        tempCards.addView(cvtCard, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
 
         // ряд под карточками: под ДВС — плитки ST ANG и ACCEL, под CVT — SPEED CAMERA
         LinearLayout tilesRow = new LinearLayout(this);
         tilesRow.setOrientation(LinearLayout.HORIZONTAL);
-        info.addView(tilesRow, marginBottom(u(8)));
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        trLp.setMargins(0, 0, 0, u(8));
+        info.addView(tilesRow, trLp);
 
         stWheel = fluidBigVal();
         stGas = fluidBigVal();
         LinearLayout angTiles = hFluidTiles();
         angTiles.addView(fluidTile(stWheel, "ST ANG"), tileLp(true));
         angTiles.addView(fluidTile(stGas, "ACCEL"), tileLp(false));
-        LinearLayout.LayoutParams angLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams angLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         angLp.setMargins(0, 0, u(6), 0);
         tilesRow.addView(angTiles, angLp);
 
@@ -375,10 +377,9 @@ public final class MainActivity extends Activity {
         LinearLayout camTiles = hFluidTiles();
         camTiles.addView(fluidTile(gpsSpeedTv, "SPEED GPS"), tileLp(true));
         camTiles.addView(fluidTile(camLimitTv, "LIMIT"), tileLp(false));
-        camCard.addView(camTiles);
-        tilesRow.addView(camCard, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        info.addView(vSpacer());
+        camCard.addView(camTiles, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        tilesRow.addView(camCard, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
 
         LinearLayout lamps = new LinearLayout(this);
         lamps.setOrientation(LinearLayout.HORIZONTAL);
@@ -1812,16 +1813,17 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout.LayoutParams tileLp(boolean withEndMargin) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
         if (withEndMargin) lp.setMargins(0, 0, u(6), 0);
         return lp;
     }
 
-    /** Вложенная плитка показателя: крупное значение, подпись снизу. */
+    /** Вложенная плитка показателя: крупное значение, подпись снизу,
+     *  контент центрируется по вертикали при растягивании. */
     private View fluidTile(TextView val, String label) {
         LinearLayout t = new LinearLayout(this);
         t.setOrientation(LinearLayout.VERTICAL);
-        t.setGravity(Gravity.CENTER_HORIZONTAL);
+        t.setGravity(Gravity.CENTER);
         t.setPadding(u(8), u(8), u(8), u(8));
         t.setBackground(round(th.gearBg, 10, th.boxBorder, 1));
         val.setGravity(Gravity.CENTER);
