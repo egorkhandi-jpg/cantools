@@ -90,6 +90,14 @@ public final class Car3dView extends GLSurfaceView {
         });
     }
 
+    /** Курс движения (азимут GPS, 0 = север). <0 — недоступен: камера стоит. */
+    public void setHeading(float deg) {
+        queueEvent(() -> {
+            renderer.setHeading(deg);
+            requestRender();
+        });
+    }
+
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
@@ -136,6 +144,13 @@ public final class Car3dView extends GLSurfaceView {
                         yaw -= dx * 0.008f;
                         pitch += dy * 0.008f;
                         pushCamera();
+                        float dYaw = -dx * 0.008f;
+                        if (renderer.isFollowing()) {
+                            queueEvent(() -> {
+                                renderer.addFollowOffset(dYaw);
+                                requestRender();
+                            });
+                        }
                     }
                 }
                 break;

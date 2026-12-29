@@ -222,6 +222,14 @@ public final class Car3dRenderer implements GLSurfaceView.Renderer {
     private volatile float camYaw = 3.55f;
     private volatile float camPitch = 0.85f;
     private volatile float camDist = 7.4f;
+    // следование по курсу GPS: при появлении курса (speed > гейт) камера
+    // плавно разворачивается по ходу движения, сохраняя пользовательское
+    // смещение; при остановке — замораживается на последнем курсе
+    private volatile float headingDeg = -1f; // <0 — курса нет
+    private long headingPushMs;
+    private volatile boolean follow;
+    private float followOffset;   // rad, пользовательское смещение в follow
+    private float followYawDeg;   // сглаженный курс, градусы
     private Runnable renderRequester;
     private volatile boolean modelReady;
     private int width = 1, height = 1;
@@ -252,6 +260,24 @@ public final class Car3dRenderer implements GLSurfaceView.Renderer {
         camYaw = yaw;
         camPitch = Math.max(0.15f, Math.min(1.45f, pitch));
         camDist = Math.max(3.0f, Math.min(14f, dist));
+    }
+
+    /** Курс движения (азимут GPS, 0 = север). <0 — курс недоступен. */
+    public void setHeading(float deg) {
+        headingDeg = deg;
+        headingPushMs = System.currentTimeMillis();
+    }
+
+    public boolean isFollowing() { return follow; }
+
+    /** Дополнительное смещение угла пользователем в режиме следования. */
+    public void addFollowOffset(float d) { followOffset += d; }
+
+    /** Азимут → yaw камеры: нос модели уходит «вверх экрана». Знак/смещение
+     *  подобраны под ось +Z модели; при несовпадении направления поменять
+     *  знак у toRadians(-h). */
+    private static float headingToYaw(float hDeg) {
+        return (float) Math.toRadians(-hDeg) + (float) Math.PI;
     }
 
     /**
@@ -546,8 +572,10 @@ public final class Car3dRenderer implements GLSurfaceView.Renderer {
         return poses;
     }
 
-    /** Кадры нужны, пока живы циклические клипы или разыгрываются LoopOnce. */
+    /** Кадры нужны, пока живы циклические клипы, разыгрываются LoopOnce или
+     *  камера догоняет курс. */
     private boolean needsMoreFrames(long nowMs) {
+        if (follow && GlbModel.angleDeltaAbs(followYawDeg, headingDeg) > 0.3) return true;
         for (ActiveClip ac : active.values()) {
             if (ac.loop) return true;
             if ((nowMs - ac.startMs) / 1000f < ac.anim.duration) return true;
@@ -852,7 +880,24 @@ public final class Car3dRenderer implements GLSurfaceView.Renderer {
     }
 
     private void updateView() {
-        float cy = camYaw, cp = camPitch, d = camDist;
+        // курс живём 3 с после последнего пуша
+        boolean headingValid = headingDeg >= 0f
+                && System.currentTimeMillis() - headingPushMs < 3000;
+        float yaw = camYaw, pitch = camPitch;
+        if (headingValid) {
+            if (!follow) {
+                // вход в следование: сохраняем текущий пользовательский угол
+                follow = true;
+                followYawDeg = headingDeg;
+                followOffset = camYaw - headingToYaw(headingDeg);
+            }
+            followYawDeg = GlbModel.lerpAngleDeg(followYawDeg, headingDeg, 0.18f);
+            yaw = headingToYaw(followYawDeg) + followOffset;
+            pitch = Math.max(camPitch, 1.3f); // почти вид сверху в движении
+        } else {
+            follow = false;
+        }
+        float cy = yaw, cp = pitch, d = camDist;
         float ex = center[0] + d * (float) (Math.sin(cy) * Math.cos(cp));
         float ey = center[1] + d * (float) Math.sin(cp);
         float ez = center[2] + d * (float) (Math.cos(cy) * Math.cos(cp));

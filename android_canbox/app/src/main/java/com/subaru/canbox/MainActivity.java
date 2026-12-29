@@ -325,21 +325,6 @@ public final class MainActivity extends Activity {
         scWarn.setVisibility(View.GONE);
         info.addView(scWarn, scLp);
 
-        LinearLayout topRow = new LinearLayout(this);
-        topRow.setOrientation(LinearLayout.HORIZONTAL);
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout spLine = new LinearLayout(this);
-        spLine.setOrientation(LinearLayout.HORIZONTAL);
-        spLine.setGravity(Gravity.BOTTOM);
-        speedTv = txt("0", 44, th.txt, true);
-        spLine.addView(speedTv);
-        spLine.addView(txt("км/ч", 14, th.muted, false), marginStart(u(3)));
-        topRow.addView(spLine, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        rpmTv = txt("0 rpm", 25, th.txt, true);
-        topRow.addView(rpmTv);
-        info.addView(topRow);
-
         info.addView(vSpacer());
 
         // две большие карточки: ДВС (T OIL + T COOLANT) и CVT (T CVT + селектор),
@@ -413,8 +398,28 @@ public final class MainActivity extends Activity {
         info.addView(lamps);
 
         // правая половина карточки — интерактивная 3D-модель (живые сигналы CAN)
+        // с HUD-чипами скорости и оборотов по верхним углам
+        FrameLayout stage = new FrameLayout(this);
         car3d = new Car3dView(this);
-        carInner.addView(car3d, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        stage.addView(car3d, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        speedTv = txt("0", 32, th.txt, true);
+        speedTv.setSingleLine(true);
+        View speedChip = hudChip(speedTv, "км/ч");
+        FrameLayout.LayoutParams spLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START);
+        spLp.setMargins(u(10), u(8), 0, 0);
+        stage.addView(speedChip, spLp);
+        rpmTv = txt("0", 22, th.txt, true);
+        rpmTv.setSingleLine(true);
+        View rpmChip = hudChip(rpmTv, "rpm");
+        FrameLayout.LayoutParams rpmLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END);
+        rpmLp.setMargins(0, u(8), u(10), 0);
+        stage.addView(rpmChip, rpmLp);
+        carInner.addView(stage, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
         Car3dView.loadAsync(this, "models/forester_sj5.glb", car3d, new Car3dView.Listener() {
             @Override
             public void onReady() {
@@ -428,6 +433,22 @@ public final class MainActivity extends Activity {
         });
 
         return carCard;
+    }
+
+    /** HUD-чип поверх 3D: значение, подпись снизу, полупрозрачная подложка.
+     *  Не кликабелен — жесты проходят к модели. */
+    private View hudChip(TextView val, String label) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setClickable(false);
+        c.setPadding(u(10), u(4), u(10), u(5));
+        c.setBackground(round(th.light ? 0xB3FFFFFF : 0xB3141B26, 10, th.border, 1));
+        val.setGravity(Gravity.CENTER);
+        c.addView(val);
+        TextView l = txt(label, 10, th.muted, true);
+        l.setGravity(Gravity.CENTER);
+        c.addView(l);
+        return c;
     }
 
     /** Моделью управляют только живые сигналы CAN (двери/свет/поворотники). */
@@ -1440,6 +1461,8 @@ public final class MainActivity extends Activity {
             boolean gpsFresh = s.gpsSpeedKmh >= 0
                     && System.currentTimeMillis() - s.gpsSpeedAtMs < 3000;
             gpsSpeedTv.setText(gpsFresh ? String.format(Locale.US, "%.0f", s.gpsSpeedKmh) : "—");
+            // вращение модели по курсу: тот же гейт свежести GPS + скорость > 5 км/ч
+            car3d.setHeading(gpsFresh && s.speedKmh > 5f ? s.headingDeg : -1f);
             if (s.scActive) {
                 camLimitTv.setText(String.valueOf(s.scLimit));
                 camLimitTv.setTextColor(th.light ? th.red : 0xFFFF8A80);
