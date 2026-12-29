@@ -1403,6 +1403,13 @@ public final class MainActivity extends Activity {
         if (ambHomeVal != null) {
             ambHomeVal.setText(s.ambientValid ? String.format(Locale.US, "%.1f°", s.ambientExactC) : "—");
         }
+        // карточки шапки V / DIMM — на всех основных вкладках (не только Главная)
+        if (stVolt != null) {
+            stVolt.setText(s.vbattMv >= 0 ? String.format(Locale.US, "%.1f", s.vbattMv / 1000.0) : "—");
+        }
+        if (stIllum != null) {
+            stIllum.setText(s.illumPct + "%");
+        }
 
         if (tab == TAB_HOME) {
             if (scWarn != null) {
@@ -1426,8 +1433,6 @@ public final class MainActivity extends Activity {
             tempCvt.setText(s.cvtTempValid ? s.cvtTempC + "°" : "—");
             if (s.cvtTempValid) tempCvt.setTextColor(th.fluidColor(s.cvtTempC));
 
-            stVolt.setText(s.vbattMv >= 0 ? String.format(Locale.US, "%.1f В", s.vbattMv / 1000.0) : "—");
-            stIllum.setText(s.illumPct + "%");
             stWheel.setText(String.format(Locale.US, "%+.1f°", s.wheelDeg));
 
             stGas.setText(s.gasPedalPct >= 0 ? s.gasPedalPct + "%" : "—");
