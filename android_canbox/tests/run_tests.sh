@@ -14,7 +14,7 @@ mkdir -p build/test_obj
   "$SRC/MaintenanceItem.java" "$SRC/ReverseGeometry.java" "$SRC/ReverseGate.java" "$SRC/ButtonStyle.java" \
   "$SRC/IsoTp.java" "$SRC/IsoTpTx.java" "$SRC/Ssm4Security.java" "$SRC/DtcDictionary.java" "$SRC/Ssm4Client.java" \
   "$SRC/ClimatePopupStyle.java" "$SRC/SpeedcamStore.java" "$SRC/GlbModel.java" "$SRC/VehicleCommand.java" \
-  tests/V11Test.java tests/V12Test.java tests/V13Test.java tests/V14Test.java tests/V15Test.java tests/V16Test.java tests/V17Test.java tests/V18Test.java tests/V19Test.java tests/V20Test.java tests/V21Test.java tests/V22Test.java tests/V23Test.java tests/V24Test.java tests/V25Test.java tests/V26Test.java tests/V27Test.java tests/V28Test.java tests/V30Test.java tests/V31Test.java tests/V32Test.java tests/V33Test.java tests/V34Test.java tests/V35Test.java
+  tests/V11Test.java tests/V12Test.java tests/V13Test.java tests/V14Test.java tests/V15Test.java tests/V16Test.java tests/V17Test.java tests/V18Test.java tests/V19Test.java tests/V20Test.java tests/V21Test.java tests/V22Test.java tests/V23Test.java tests/V24Test.java tests/V25Test.java tests/V26Test.java tests/V27Test.java tests/V28Test.java tests/V30Test.java tests/V31Test.java tests/V32Test.java tests/V33Test.java tests/V34Test.java tests/V35Test.java tests/V36Test.java
 "$JAVA" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp build/test_obj V11Test
 "$JAVA" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp build/test_obj V12Test
 "$JAVA" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp build/test_obj V13Test
@@ -39,4 +39,5 @@ mkdir -p build/test_obj
 "$JAVA" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp build/test_obj V33Test
 "$JAVA" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp build/test_obj V34Test
 "$JAVA" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp build/test_obj V35Test
+"$JAVA" -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp build/test_obj V36Test
 rm -rf build/test_obj

@@ -58,6 +58,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     public static final String ACTION_DIAG_LIGHTS = "com.subaru.canbox.DIAG_LIGHTS";
     public static final String ACTION_SPEEDCAM_UPDATE = "com.subaru.canbox.SPEEDCAM_UPDATE";
     public static final String ACTION_SET_SPEEDCAM_URL = "com.subaru.canbox.SET_SPEEDCAM_URL";
+    public static final String ACTION_SET_SPEEDCAM_ANTIRADAR = "com.subaru.canbox.SET_SPEEDCAM_ANTIRADAR";
     public static final String ACTION_SPEEDCAM_IMPORT = "com.subaru.canbox.SPEEDCAM_IMPORT";
     public static final String ACTION_SPEEDCAM_TEST = "com.subaru.canbox.SPEEDCAM_TEST";
     public static final String ACTION_LOG_148 = "com.subaru.canbox.LOG_148";
@@ -92,6 +93,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
     public static volatile boolean cruiseSpeedMode = true;
     public static volatile boolean testingReverse = false;
     public static volatile String speedcamInfo = "SpeedCam: база не загружена";
+    public static volatile boolean scAntiradar = false;
     private static volatile float testWheelDeg = 0f;
     private static volatile boolean testingDoors = false;
     private static volatile int testDoorMask = 0;
@@ -300,6 +302,7 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         reverseLinesEnabled = prefs.getBoolean("ui_reverse_lines", true);
         climatePopupEnabled = prefs.getBoolean("ui_climate_popup", true);
         cruiseSpeedMode = prefs.getBoolean("ui_cruise_speed", true);
+        scAntiradar = prefs.getBoolean("sc_antiradar", false);
         overlayRequested = prefs.getBoolean("overlay_enabled", false);
         toWarnKm = prefs.getInt("to_warn_km", 500);
         STATE.totalOdometerKm = prefs.getFloat("odometer_base_km", 0f) + prefs.getFloat("odometer_acc_km", 0f);
@@ -492,6 +495,13 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
             s.scType = 1;
             s.logEvent("SpeedCam: тест — знак 60, 320 м, превышение (6 с)");
             beep();
+            notifyStateChanged();
+            return START_STICKY;
+        }
+        if (ACTION_SET_SPEEDCAM_ANTIRADAR.equals(act)) {
+            scAntiradar = intent.getBooleanExtra(EXTRA_ENABLED, false);
+            prefs.edit().putBoolean("sc_antiradar", scAntiradar).apply();
+            STATE.logEvent("SpeedCam: антирадар-режим " + (scAntiradar ? "ВКЛ (предупреждение о любой камере)" : "ВЫКЛ"));
             notifyStateChanged();
             return START_STICKY;
         }
@@ -1387,10 +1397,9 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
         boolean inZone = near && hit.distM <= SpeedcamStore.alertRadiusM(s.speedKmh);
         boolean mobile = hit.type == SpeedcamStore.TYPE_MOBILE;
         boolean noLimit = near && hit.speed <= 0;
-        boolean exceed = hit.speed > 0 && s.speedKmh > hit.speed;
-        // политика владельца (2026-12-28): предупреждать о любой камере в зоне,
-        // в том числе без известного лимита (антирадар-логика)
-        boolean warn = inZone && (mobile || noLimit || exceed);
+        // антирадар-режим (scAntiradar, по умолчанию ВЫКЛ): предупреждать о любой камере
+        // в зоне, включая SPEED=0; обычный режим — превышение/мобильная/без лимита
+        boolean warn = SpeedcamStore.shouldWarn(scAntiradar, inZone, hit.speed, hit.type, s.speedKmh);
         s.scActive = warn;
         if (near) {
             s.scLimit = hit.speed;
@@ -1408,8 +1417,10 @@ public final class CanboxService extends Service implements OpenPortClient.Liste
             String msg = "SpeedCam: "
                     + (hit.speed > 0 ? hit.speed + " км/ч, " : "")
                     + Math.round(hit.distM) + " м, "
-                    + (mobile ? "мобильная" : (noLimit ? "камера (лимит неизвестен)"
-                    : "превышение +" + s.scExceed));
+                    + (mobile ? "мобильная"
+                    : (noLimit ? "камера (лимит неизвестен)"
+                    : (s.scExceed > 0 ? "превышение +" + s.scExceed
+                    : (scAntiradar ? "камера (антирадар)" : "камера"))));
             s.logEvent(msg);
             beep();
             lastScBeepAt = now;

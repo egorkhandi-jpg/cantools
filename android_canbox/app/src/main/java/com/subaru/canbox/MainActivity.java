@@ -100,6 +100,7 @@ public final class MainActivity extends Activity {
     private TextView setScStatus;
     private EditText setScUrlIn;
     private TextView overlayOffSeg, overlayOnSeg, cruiseIconSeg, cruiseSpeedSeg;
+    private TextView scAntiradarOffSeg, scAntiradarOnSeg;
     private final TextView[] themeSegs = new TextView[3];
     private final TextView[] toggleBtns = new TextView[2];
 
@@ -1189,6 +1190,23 @@ public final class MainActivity extends Activity {
         setScStatus.setLineSpacing(u(2), 1.1f);
         scBox.addView(setScStatus, marginTop(u(3)));
 
+        LinearLayout scArBox = new LinearLayout(this);
+        scArBox.setOrientation(LinearLayout.HORIZONTAL);
+        scArBox.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout scArTxt = new LinearLayout(this);
+        scArTxt.setOrientation(LinearLayout.VERTICAL);
+        scArTxt.addView(txt("Антирадар-режим", 14.5f, th.txt, false));
+        scArTxt.addView(txt("Предупреждение о любой камере, даже без лимита. По умолчанию выключен", 11.5f, th.muted, false));
+        scArBox.addView(scArTxt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout scArSeg = segContainer();
+        scAntiradarOffSeg = segBtn("ВЫКЛ", !CanboxService.scAntiradar, v -> setScAntiradarEnabled(false));
+        scAntiradarOnSeg = segBtn("ВКЛ", CanboxService.scAntiradar, v -> setScAntiradarEnabled(true));
+        scArSeg.addView(scAntiradarOffSeg, new LinearLayout.LayoutParams(u(64), u(30)));
+        scArSeg.addView(scAntiradarOnSeg, new LinearLayout.LayoutParams(u(64), u(30)));
+        scArBox.addView(scArSeg);
+        scBox.addView(scArBox, marginTop(u(6)));
+
         LinearLayout scUrlRow = new LinearLayout(this);
         scUrlRow.setOrientation(LinearLayout.HORIZONTAL);
         scUrlRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1388,6 +1406,14 @@ public final class MainActivity extends Activity {
                 .putExtra(CanboxService.EXTRA_ENABLED, en));
         setSegOn(cruiseIconSeg, !en);
         setSegOn(cruiseSpeedSeg, en);
+    }
+
+    private void setScAntiradarEnabled(boolean en) {
+        startService(new Intent(this, CanboxService.class)
+                .setAction(CanboxService.ACTION_SET_SPEEDCAM_ANTIRADAR)
+                .putExtra(CanboxService.EXTRA_ENABLED, en));
+        setSegOn(scAntiradarOffSeg, !en);
+        setSegOn(scAntiradarOnSeg, en);
     }
 
     private void refreshUi() {

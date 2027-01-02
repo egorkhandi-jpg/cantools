@@ -138,6 +138,22 @@ public final class SpeedcamStore {
         return 400;
     }
 
+    /**
+     * Политика предупреждения (вызывается из CanboxService.speedcamTick).
+     * antiradar=true — «антирадар-режим» (решение владельца 2026-12-31): предупреждать
+     * о ЛЮБОЙ камере в зоне, включая SPEED=0. Иначе — прежняя логика: мобильная,
+     * камера без известного лимита или превышение лимита.
+     */
+    public static boolean shouldWarn(boolean antiradar, boolean inZone, int camSpeedKmh,
+                                     int camType, float speedKmh) {
+        if (!inZone) return false;
+        if (antiradar) return true;
+        boolean mobile = camType == TYPE_MOBILE;
+        boolean noLimit = camSpeedKmh <= 0;
+        boolean exceed = camSpeedKmh > 0 && speedKmh > camSpeedKmh;
+        return mobile || noLimit || exceed;
+    }
+
     public static final class Hit {
         public int index = -1;
         public double distM = Double.MAX_VALUE;

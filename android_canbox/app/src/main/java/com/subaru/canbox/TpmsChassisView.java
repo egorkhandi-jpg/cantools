@@ -116,16 +116,19 @@ public final class TpmsChassisView extends View {
             String t = !seen ? "—°C" : (stale ? "нет связи" : (wh.tempC + "°C"));
             canvas.drawText(t, cx, cy + 32f * density, txt);
         }
-        // карточки скорости колёс — под карточками давления (CAN 0x0D4)
+        // карточки скорости колёс — у передних под карточками давления,
+        // у задних — над (впереди давления, места снизу нет)
         float spW = tagW * 0.72f;
         float spH = tagH * 0.5f;
         for (int i = 0; i < 4; i++) {
+            boolean rear = i >= 2;
             float cx = left + POS_X[i] * dw;
             float cy = top + POS_Y[i] * dh;
             cx = Math.max(spW / 2f + 6f, Math.min(w - spW / 2f - 6f, cx));
             cy = Math.max(spH / 2f + 6f, Math.min(h - spH / 2f - 6f, cy));
-            cy += tagH * 0.5f + spH * 0.5f + 8f * density;
-            if (cy + spH / 2f > h - 6f) cy = h - 6f - spH / 2f;
+            float off = tagH * 0.5f + spH * 0.5f + 8f * density;
+            cy += rear ? -off : off;
+            cy = Math.max(spH / 2f + 6f, Math.min(h - spH / 2f - 6f, cy));
             rect.set(cx - spW / 2f, cy - spH / 2f, cx + spW / 2f, cy + spH / 2f);
             p.setStyle(Paint.Style.FILL);
             p.setColor(theme.light ? 0xFAFFFFFF : 0xF2141B26);
